@@ -1,5 +1,6 @@
 
 import os
+import json
 import requests
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -44,36 +45,47 @@ def main():
     response.raise_for_status()
 
     data = response.json()
-print("===== DIAGNOSTYKA BZP =====")
-print("Typ odpowiedzi:", type(data).__name__)
 
-if isinstance(data, dict):
-    print("Pola główne:", list(data.keys()))
-
-    for key in ("content", "items", "notices", "data", "results"):
-        if isinstance(data.get(key), list) and data[key]:
-            print("Przykładowe pola ogłoszenia:")
-            print(list(data[key][0].keys()))
-            print("Przykładowe ogłoszenie:")
-            print(data[key][0])
-            break
-
-elif isinstance(data, list) and data:
-    print("Pola ogłoszenia:", list(data[0].keys()))
-    print("Przykładowe ogłoszenie:", data[0])
+    # Odczyt ogłoszeń
     if isinstance(data, list):
         records = data
+
     elif isinstance(data, dict):
         records = []
+
         for key in ("content", "items", "notices", "data", "results"):
             if isinstance(data.get(key), list):
                 records = data[key]
                 break
+
         if not records and "noticeNumber" in data:
             records = [data]
+
     else:
         records = []
 
+    # Diagnostyka struktury BZP
+    print("===== DIAGNOSTYKA BZP =====")
+    print("Typ odpowiedzi:", type(data).__name__)
+
+    if isinstance(data, dict):
+        print("Pola główne:", list(data.keys()))
+
+    if records:
+        print("Pola przykładowego ogłoszenia:")
+        print(list(records[0].keys()))
+
+        print("===== PRZYKŁADOWE OGŁOSZENIE =====")
+        print(
+            json.dumps(
+                records[0],
+                ensure_ascii=False,
+                indent=2,
+                default=str
+            )[:6000]
+        )
+
+    # Powiadomienie Telegram
     message = (
         "🤖 LUZIK PRZETARGI AI\n\n"
         "Połączenie z bazą BZP działa!\n"
@@ -83,18 +95,27 @@ elif isinstance(data, list) and data:
 
     if records:
         message += "\nPrzykładowe dane:\n"
+
         for item in records[:2]:
             if isinstance(item, dict):
-                title = item.get("orderObject") or item.get("title") or "Brak tytułu"
+                title = (
+                    item.get("orderObject")
+                    or item.get("title")
+                    or "Brak tytułu"
+                )
+
                 number = item.get("noticeNumber") or "Brak numeru"
-                buyer = item.get("organizationName") or "Brak danych zamawiającego"
+
+                buyer = (
+                    item.get("organizationName")
+                    or "Brak danych zamawiającego"
+                )
+
                 message += (
                     f"\n• {title}\n"
                     f"Numer: {number}\n"
                     f"Zamawiający: {buyer}\n"
                 )
-    elif isinstance(data, dict):
-        message += "\nPola odpowiedzi API: " + ", ".join(data.keys())
 
     send_message(message)
 
