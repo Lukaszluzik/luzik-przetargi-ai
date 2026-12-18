@@ -44,7 +44,23 @@ def main():
     response.raise_for_status()
 
     data = response.json()
+print("===== DIAGNOSTYKA BZP =====")
+print("Typ odpowiedzi:", type(data).__name__)
 
+if isinstance(data, dict):
+    print("Pola główne:", list(data.keys()))
+
+    for key in ("content", "items", "notices", "data", "results"):
+        if isinstance(data.get(key), list) and data[key]:
+            print("Przykładowe pola ogłoszenia:")
+            print(list(data[key][0].keys()))
+            print("Przykładowe ogłoszenie:")
+            print(data[key][0])
+            break
+
+elif isinstance(data, list) and data:
+    print("Pola ogłoszenia:", list(data[0].keys()))
+    print("Przykładowe ogłoszenie:", data[0])
     if isinstance(data, list):
         records = data
     elif isinstance(data, dict):
