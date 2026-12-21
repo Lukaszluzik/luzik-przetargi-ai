@@ -36,10 +36,6 @@ def normalize(value):
     value = re.sub(r"<[^>]+>", " ", value)
     value = re.sub(r"[^a-z0-9]+", " ", value)
     return re.sub(r"\s+", " ", value).strip()
-
-
-# Jedna nazwa kategorii i jeden wzorzec regex dla kazdej grupy.
-# Wzorce dzialaja na tekscie po normalize(), czyli bez polskich znakow.
 CATEGORIES = (
     ("Roboty koszace Husqvarna Automower", r"\bautomower\b|\brobot(?:y|a|ow|em|om|ach)? kosz\w*|\brobot(?:y|a|ow|em|om|ach)? do koszenia\b"),
     ("Kosiarki", r"\bkosiark(?:a|i|e|ach|ami|om)\b|\bkosiarek\b"),
