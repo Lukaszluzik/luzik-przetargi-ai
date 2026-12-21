@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 
 # ============================================================
-# LUZIK PRZETARGI AI 2.12
+# LUZIK PRZETARGI AI 2.13
 # Obszar: 100 km w linii prostej od Pruszcza Gdanskiego
 # ============================================================
 
@@ -30,8 +30,11 @@ RADIUS_KM = 100
 
 TIMEZONE = ZoneInfo("Europe/Warsaw")
 
-USER_AGENT = "LuzikPrzetargiAI/2.12"
-GEOCODER_USER_AGENT = "LuzikPrzetargiAI/2.12 (public procurement monitoring)"
+USER_AGENT = "LuzikPrzetargiAI/2.13"
+GEOCODER_USER_AGENT = (
+    "LuzikPrzetargiAI/2.13 "
+    "(public procurement monitoring)"
+)
 
 REQUEST_GAP_SECONDS = 2.1
 REQUEST_TIMEOUT = 45
@@ -43,12 +46,13 @@ LAST_GEOCODE_CALL = 0.0
 
 PAGE_SIZE = (
     500
-    if datetime.now(TIMEZONE).date() < datetime(2027, 1, 11).date()
+    if datetime.now(TIMEZONE).date()
+    < datetime(2027, 1, 11).date()
     else 100
 )
 
-# Maksymalna odleglosc pomiedzy nazwa sprzetu
-# a lokalnym kontekstem zakupu lub serwisu.
+# Odleglosc pomiedzy nazwa sprzetu a kontekstem
+# zakupu, dostawy, naprawy lub serwisu.
 CONTEXT_DISTANCE = 220
 
 
@@ -98,8 +102,12 @@ def normalize(value):
 
     value = re.sub(r"<[^>]+>", " ", value)
 
-    # Zachowujemy podzial na linie.
-    value = re.sub(r"[^\w\n]+", " ", value, flags=re.UNICODE)
+    value = re.sub(
+        r"[^\w\n]+",
+        " ",
+        value,
+        flags=re.UNICODE,
+    )
 
     lines = [
         re.sub(r"\s+", " ", line).strip()
@@ -107,6 +115,22 @@ def normalize(value):
     ]
 
     return "\n".join(line for line in lines if line)
+
+
+def flatten_text(value):
+    """
+    Laczy linie w jeden tekst.
+    Pozwala wykryc sprzet i kontekst zakupu
+    znajdujace sie w sasiednich komorkach tabeli.
+    """
+
+    normalized = normalize(value)
+
+    return re.sub(
+        r"\s+",
+        " ",
+        normalized.replace("\n", " "),
+    ).strip()
 
 
 # ============================================================
@@ -188,7 +212,8 @@ CATEGORIES = (
 
     (
         "Przecinarki do betonu i asfaltu",
-        r"\bprzecinark\w*\b",
+        r"\bprzecinark\w* (?:do beton\w*|do asfalt\w*|"
+        r"jezdn\w*|spalinow\w*)\b",
     ),
 
     (
@@ -258,9 +283,6 @@ RENTAL_CONTEXT = re.compile(
     r"\b(wynajem|wynajm\w*|wypozycz\w*|dzierzaw\w*|najem\w*)\b"
 )
 
-# To sa przedmioty obce dla naszej oferty.
-# Nie odrzucamy jednak ogloszenia tylko dlatego,
-# ze jedno z tych slow wystepuje w tytule.
 IRRELEVANT_TITLE = re.compile(
     r"\b("
     r"paliw\w*|"
@@ -355,11 +377,15 @@ def collect_text_fields(value, parent_key=""):
                 for hint in TEXT_FIELD_HINTS
             )
 
+            next_parent = (
+                key_norm if hinted else parent_key
+            )
+
             if isinstance(child, (dict, list)):
                 collected.extend(
                     collect_text_fields(
                         child,
-                        key_norm if hinted else parent_key,
+                        next_parent,
                     )
                 )
 
@@ -407,12 +433,12 @@ def get_notice_body(notice):
     if notice.get("orderObject"):
         parts.append(str(notice.get("orderObject")))
 
-    for extra in collect_text_fields(notice):
-        if extra.strip():
-            parts.append(extra)
+    parts.extend(collect_text_fields(notice))
 
     return "\n".join(
-        dict.fromkeys(part for part in parts if part)
+        dict.fromkeys(
+            part for part in parts if part
+        )
     )
 
 
@@ -427,9 +453,7 @@ def get_text_field_diagnostics(notice):
                 hint in key_norm
                 for hint in TEXT_FIELD_HINTS
             ):
-                result.append(
-                    (key, len(value))
-                )
+                result.append((key, len(value)))
 
     return result
 
@@ -450,68 +474,39 @@ def find_category_matches(text):
 
 def find_contextual_body_matches(body):
     """
-    Nazwa sprzetu musi wystapic blisko kontekstu zakupu,
-    dostawy, naprawy lub serwisu.
+    Szuka sprzetu i kontekstu zakupu/serwisu
+    w sasiednim fragmencie tekstu.
 
-    Analizujemy osobne linie, aby nie laczyc przypadkowych
-    wzmianek z roznych czesci dokumentacji.
+    Nie wymaga wystepowania obu elementow
+    w tej samej linii HTML lub tabeli.
     """
 
-    normalized = normalize(body)
+    normalized = flatten_text(body)
 
     if not normalized:
         return []
 
     found = []
 
-    lines = [
-        line.strip()
-        for line in normalized.splitlines()
-        if line.strip()
+    context_positions = [
+        match.start()
+        for match in PURCHASE_CONTEXT.finditer(normalized)
     ]
 
-    # Jesli dokument nie zawiera podzialu na linie,
-    # analizujemy caly tekst.
-    if not lines:
-        lines = [normalized]
+    if not context_positions:
+        return []
 
     for name, pattern in COMPILED_CATEGORIES:
-        category_found = False
+        occurrences = list(pattern.finditer(normalized))
 
-        for line in lines:
-            occurrences = list(pattern.finditer(line))
+        for occurrence in occurrences:
+            nearest_distance = min(
+                abs(position - occurrence.start())
+                for position in context_positions
+            )
 
-            if not occurrences:
-                continue
-
-            context_positions = [
-                match.start()
-                for match in PURCHASE_CONTEXT.finditer(line)
-            ]
-
-            if not context_positions:
-                continue
-
-            for occurrence in occurrences:
-                start = max(
-                    0,
-                    occurrence.start() - CONTEXT_DISTANCE,
-                )
-
-                end = min(
-                    len(line),
-                    occurrence.end() + CONTEXT_DISTANCE,
-                )
-
-                if any(
-                    start <= position <= end
-                    for position in context_positions
-                ):
-                    found.append(name)
-                    category_found = True
-                    break
-
-            if category_found:
+            if nearest_distance <= CONTEXT_DISTANCE:
+                found.append(name)
                 break
 
     return list(dict.fromkeys(found))
@@ -523,16 +518,15 @@ def find_contextual_body_matches(body):
 
 def is_rental_notice(title, body=""):
     normalized_title = normalize(title)
-    normalized_body = normalize(body)
+    normalized_body = flatten_text(body)
 
+    # Wynajem w tytule oznacza wykluczenie.
     if RENTAL_CONTEXT.search(normalized_title):
         return True
 
-    # Nie wykluczamy automatycznie ogloszenia,
-    # w ktorym wynajem jest tylko jedna z wielu pozycji.
-    #
-    # Wykluczamy, gdy dokument dotyczy wynajmu,
-    # a nie zawiera kontekstu zakupu lub serwisu.
+    # Wynajem w tresci wykluczamy tylko wtedy,
+    # gdy dokument nie zawiera zadnego kontekstu
+    # zakupu lub serwisu.
     if (
         RENTAL_CONTEXT.search(normalized_body)
         and not PURCHASE_CONTEXT.search(normalized_body)
@@ -560,19 +554,21 @@ def score_notice(notice):
         IRRELEVANT_TITLE.search(normalize(title))
     )
 
-    # Dopasowanie w tytule ma pierwszenstwo.
-    # Nie odrzucamy go tylko dlatego, ze tytul zawiera
-    # rowniez slowo paliwo, energia, zywnosc itd.
     if title_matches:
         matches = list(
-            dict.fromkeys(title_matches + body_matches)
+            dict.fromkeys(
+                title_matches + body_matches
+            )
         )
 
-        score = 7 + min(2, len(title_matches) - 1)
+        score = 7 + min(
+            2,
+            len(title_matches) - 1,
+        )
+
+        reason = "dopasowanie w tytule"
 
     else:
-        # Jesli tytul dotyczy obcego przedmiotu,
-        # wymagamy wyraznego dopasowania w tresci.
         if irrelevant_title and not body_matches:
             return (
                 0,
@@ -584,17 +580,21 @@ def score_notice(notice):
             return (
                 0,
                 [],
-                "brak konkretnego sprzetu i lokalnego kontekstu",
+                "brak sprzetu z lokalnym kontekstem zakupu/serwisu",
             )
 
         matches = body_matches
         score = 3
 
+        reason = "dopasowanie w tresci"
+
     buyer = normalize(
         notice.get("organizationName", "")
     )
 
-    combined = normalize(title + " " + body)
+    combined = normalize(
+        title + " " + body
+    )
 
     if PRIORITY_BUYERS.search(buyer):
         score += 3
@@ -611,7 +611,7 @@ def score_notice(notice):
     ):
         score += 2
 
-    return score, matches, "dopasowano"
+    return score, matches, reason
 
 
 # ============================================================
@@ -672,7 +672,9 @@ def geocode_city(session, city, province, cache):
     if not city:
         return None
 
-    cache_key = normalize(city + "|" + province)
+    cache_key = normalize(
+        city + "|" + province
+    )
 
     if cache_key in cache:
         return cache[cache_key]
@@ -767,7 +769,8 @@ def filter_by_radius(notices):
 
     print(
         f"Ogloszenia z wojewodztw kandydackich: "
-        f"{len(candidates)} (poza nimi: {skipped_province})"
+        f"{len(candidates)} "
+        f"(poza nimi: {skipped_province})"
     )
 
     session = requests.Session()
@@ -806,7 +809,10 @@ def filter_by_radius(notices):
         )
 
         if distance <= RADIUS_KM:
-            notice["_distance_km"] = round(distance, 1)
+            notice["_distance_km"] = round(
+                distance,
+                1,
+            )
             included.append(notice)
         else:
             outside += 1
@@ -898,7 +904,8 @@ def fetch_one_day(session, day):
                 time.sleep(8 * (attempt + 1))
 
     raise RuntimeError(
-        f"Nie udalo sie pobrac ogloszen za {day}: {last_error}"
+        f"Nie udalo sie pobrac ogloszen za "
+        f"{day}: {last_error}"
     )
 
 
@@ -914,7 +921,9 @@ def fetch_notices():
 
     days = [
         date_from + timedelta(days=i)
-        for i in range((today - date_from).days + 1)
+        for i in range(
+            (today - date_from).days + 1
+        )
     ]
 
     print(
@@ -936,10 +945,14 @@ def fetch_notices():
             )
 
             if len(day_notices) >= PAGE_SIZE:
-                saturated_days.append(day.isoformat())
+                saturated_days.append(
+                    day.isoformat()
+                )
 
         except Exception as exc:
-            errors.append(f"{day}: {exc}")
+            errors.append(
+                f"{day}: {exc}"
+            )
 
             print(
                 f"  BLAD {day}: {exc}"
@@ -1052,7 +1065,8 @@ def build_message(notice, score, categories):
     distance = notice.get("_distance_km")
 
     distance_line = (
-        f"\n📏 Odleglosc od Pruszcza Gdanskiego: {distance} km"
+        f"\n📏 Odleglosc od Pruszcza Gdanskiego: "
+        f"{distance} km"
         if distance is not None
         else ""
     )
@@ -1080,109 +1094,185 @@ def build_message(notice, score, categories):
     )
 
 
+def send_report_messages(header, selected):
+    messages = []
+    current = header
+
+    for score, notice, categories in selected:
+        block = (
+            build_message(
+                notice,
+                score,
+                categories,
+            )
+            + "\n"
+        )
+
+        if len(current) + len(block) > TELEGRAM_LIMIT:
+            messages.append(current)
+
+            current = (
+                "🤖 <b>LUZIK PRZETARGI AI 2.13 "
+                "– ciag dalszy</b>\n\n"
+            )
+
+        # Zabezpieczenie przed pojedynczym
+        # bardzo dlugim ogloszeniem.
+        if len(block) > TELEGRAM_LIMIT:
+            block = block[:TELEGRAM_LIMIT - 100]
+            block += "\n[Opis skrocony]\n"
+
+        current += block
+
+    if current:
+        messages.append(current)
+
+    for message in messages:
+        send_telegram(message)
+
+
 # ============================================================
 # TESTY FILTRA
 # ============================================================
 
 def run_filter_tests():
     tests = (
-        ("Dostawa kosiarek spalinowych", "", True),
-        ("Zakup pilarek lancuchowych", "", True),
-        ("Usluga naprawy kosiarek i podkaszarek", "", True),
-        ("Dostawa zageszczarki plytowej", "", True),
-        ("Przeglad agregatow pradotworczych", "", True),
-        ("Dostawa odsniezarek", "", True),
-        ("Dostawa robotow koszacych Husqvarna Automower", "", True),
-        ("Dostawa pomp zatapialnych do wody", "", True),
-        ("Dostawa odsniezarki", "", True),
-        ("Zakup nozyc do zywoplotu", "", True),
-        ("Naprawa myjek cisnieniowych", "", True),
-        ("Dostawa czesci zamiennych do kosiarek", "", True),
-
+        (
+            "Dostawa kosiarek spalinowych",
+            "",
+            True,
+        ),
+        (
+            "Zakup pilarek lancuchowych",
+            "",
+            True,
+        ),
+        (
+            "Usluga naprawy kosiarek i podkaszarek",
+            "",
+            True,
+        ),
+        (
+            "Dostawa zageszczarki plytowej",
+            "",
+            True,
+        ),
+        (
+            "Przeglad agregatow pradotworczych",
+            "",
+            True,
+        ),
+        (
+            "Dostawa odsniezarek",
+            "",
+            True,
+        ),
+        (
+            "Dostawa robotow koszacych Husqvarna Automower",
+            "",
+            True,
+        ),
+        (
+            "Dostawa pomp zatapialnych do wody",
+            "",
+            True,
+        ),
+        (
+            "Zakup nozyc do zywoplotu",
+            "",
+            True,
+        ),
+        (
+            "Naprawa myjek cisnieniowych",
+            "",
+            True,
+        ),
+        (
+            "Dostawa czesci zamiennych do kosiarek",
+            "",
+            True,
+        ),
         (
             "Dostawa paliw plynnych dla gminy",
             "W wykazie sprzetu wspomniano kosiarki.",
             False,
         ),
-
-        ("Uslugi koszenia trawy", "", False),
-        ("Wynajem kosiarek spalinowych", "", False),
-
+        (
+            "Uslugi koszenia trawy",
+            "",
+            False,
+        ),
+        (
+            "Wynajem kosiarek spalinowych",
+            "",
+            False,
+        ),
         (
             "Dostawa armatury hydraulicznej",
             "Pompy wspomniane w wykazie katalogowym.",
             False,
         ),
-
         (
             "Dostawa zywnosci",
             "Naprawa kosiarek w innym postepowaniu.",
             False,
         ),
-
-        ("Zakup narzedzi i urzadzen", "", False),
-
+        (
+            "Zakup narzedzi i urzadzen",
+            "",
+            False,
+        ),
         (
             "Remont drogi gminnej",
             "Wymagania dla wykonawcy: przecinarki do betonu i asfaltu.",
             False,
         ),
-
         (
             "Dostawa paliw",
             "Dostawa kosiarek spalinowych dla jednostki.",
             True,
         ),
-
         (
             "Zakup sprzetu",
             "Przedmiot zamowienia: dostawa kosiarek spalinowych. "
             "Warunki realizacji: termin i miejsce dostawy.",
             True,
         ),
-
         (
             "Dostawa armatury hydraulicznej, baterii, zaworow i czesci do instalacji",
             "Czesci zamienne i przeglady instalacji.",
             False,
         ),
-
         (
             "Dostawa wirowki dekantacyjnej",
             "Dostawa urzadzenia technologicznego.",
             False,
         ),
-
         (
             "Utrzymanie urzadzen i systemow przeciwpozarowych",
             "Przeglad i konserwacja systemow alarmowych.",
             False,
         ),
-
         (
             "Dostawa czesci zamiennych do sprzetu",
             "Czesci eksploatacyjne do roznych urzadzen.",
             False,
         ),
-
         (
             "Zakup czesci do pilarek lancuchowych",
             "",
             True,
         ),
-
         (
             "Dostawa paliwa i kosiarek spalinowych",
             "",
             True,
         ),
-
         (
             "Dostawa paliwa",
             "Przedmiot zamowienia obejmuje dostawe kosiarek spalinowych.",
             True,
         ),
-
         (
             "Dostawa paliwa",
             "Wymagania dla wykonawcy: posiadanie pilarek lancuchowych.",
@@ -1190,9 +1280,33 @@ def run_filter_tests():
         ),
     )
 
+    # Specjalny test: sprzet i kontekst w sasiednich liniach.
+    cross_line_tests = (
+        (
+            "Zakup sprzetu",
+            "Przedmiot zamowienia:\n"
+            "Dostawa\n"
+            "kosiarek spalinowych dla jednostki.",
+            True,
+        ),
+        (
+            "Zakup urzadzen",
+            "Przedmiot zamowienia:\n"
+            "Dostawa\n"
+            "agregatow pradotworczych.",
+            True,
+        ),
+        (
+            "Remont drogi",
+            "Wymagania dla wykonawcy:\n"
+            "posiadanie przecinarek do betonu.",
+            False,
+        ),
+    )
+
     failures = []
 
-    print("\n===== TESTY FILTRA 2.12 =====")
+    print("\n===== TESTY FILTRA 2.13 =====")
 
     for title, body, expected in tests:
         notice = {
@@ -1202,7 +1316,6 @@ def run_filter_tests():
         }
 
         score, categories, reason = score_notice(notice)
-
         actual = score > 0
 
         status = (
@@ -1219,11 +1332,41 @@ def run_filter_tests():
         if actual != expected:
             failures.append(title)
 
+    print("\n===== TESTY SASIEDNICH LINII =====")
+
+    for title, body, expected in cross_line_tests:
+        notice = {
+            "orderObject": title,
+            "htmlBody": body,
+            "organizationName": "",
+        }
+
+        score, categories, reason = score_notice(notice)
+        actual = score > 0
+
+        status = (
+            "OK"
+            if actual == expected
+            else "BLAD"
+        )
+
+        print(
+            f"{status} | {title} | "
+            f"Dopasowanie: {actual} | {reason}"
+        )
+
+        if actual != expected:
+            failures.append(
+                "Test sasiednich linii: " + title
+            )
+
     distance_tests = (
         ((54.2625, 18.6362), True),
         ((54.3520, 18.6466), True),
         ((53.0138, 18.5984), False),
     )
+
+    print("\n===== TESTY GEOGRAFICZNE =====")
 
     for coords, expected_inside in distance_tests:
         distance = haversine_km(
@@ -1235,10 +1378,28 @@ def run_filter_tests():
 
         actual_inside = distance <= RADIUS_KM
 
+        status = (
+            "OK"
+            if actual_inside == expected_inside
+            else "BLAD"
+        )
+
+        print(
+            f"{status} | {coords} | "
+            f"{distance:.1f} km | "
+            f"W promieniu: {actual_inside}"
+        )
+
         if actual_inside != expected_inside:
             failures.append(
                 f"Test odleglosci: {coords}"
             )
+
+    total_tests = (
+        len(tests)
+        + len(cross_line_tests)
+        + len(distance_tests)
+    )
 
     if failures:
         raise AssertionError(
@@ -1247,12 +1408,8 @@ def run_filter_tests():
         )
 
     print(
-        f"Wszystkie testy filtra zakonczone poprawnie: "
-        f"{len(tests)}/{len(tests)}"
-    )
-
-    print(
-        "Testy geograficzne zakonczone poprawnie."
+        f"\nWszystkie testy zakonczone poprawnie: "
+        f"{total_tests}/{total_tests}"
     )
 
 
@@ -1311,6 +1468,16 @@ def print_diagnostics(regional):
             )
         )
 
+        print(
+            "   Dopasowanie kontekstowe: "
+            + (
+                ", ".join(
+                    find_contextual_body_matches(body)
+                )
+                or "brak"
+            )
+        )
+
         fields = get_text_field_diagnostics(notice)
 
         if fields:
@@ -1318,7 +1485,8 @@ def print_diagnostics(regional):
 
             for field_name, length in fields:
                 print(
-                    f"      {field_name}: {length} znakow"
+                    f"      {field_name}: "
+                    f"{length} znakow"
                 )
         else:
             print(
@@ -1345,7 +1513,7 @@ def print_diagnostics(regional):
 def main():
     run_filter_tests()
 
-    print("\n===== LUZIK PRZETARGI AI 2.12 =====")
+    print("\n===== LUZIK PRZETARGI AI 2.13 =====")
 
     print(
         f"Centrum: Pruszcz Gdanski | "
@@ -1382,7 +1550,7 @@ def main():
     regional, unknown_locations = filter_by_radius(notices)
 
     print(
-        f"\nZamawiajacy w promieniu 100 km: "
+        f"\nZamawiajacy w promieniu {RADIUS_KM} km: "
         f"{len(regional)}"
     )
 
@@ -1410,7 +1578,9 @@ def main():
     matched.sort(
         key=lambda item: (
             item[0],
-            str(item[1].get("publicationDate", "")),
+            str(
+                item[1].get("publicationDate", "")
+            ),
         ),
         reverse=True,
     )
@@ -1442,10 +1612,11 @@ def main():
         )
 
     header = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.12</b>\n"
+        "🤖 <b>LUZIK PRZETARGI AI 2.13</b>\n"
         f"🕒 Raport: "
         f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n"
-        f"📍 Obszar: promien {RADIUS_KM} km od Pruszcza Gdanskiego\n\n"
+        f"📍 Obszar: promien {RADIUS_KM} km "
+        f"od Pruszcza Gdanskiego\n\n"
         f"📊 Pobrane ogloszenia: {len(notices)}\n"
         f"📍 Zamawiajacy w obszarze: {len(regional)}\n"
         f"🎯 Dopasowane: {len(matched)}\n"
@@ -1465,45 +1636,29 @@ def main():
 
     header += "\n"
 
-    messages = []
-    current = header
-
     if selected:
-        for score, notice, categories in selected:
-            block = (
-                build_message(notice, score, categories)
-                + "\n"
+        if BOT_TOKEN and CHAT_ID:
+            send_report_messages(header, selected)
+
+            print("Raport wyslany do Telegrama.")
+        else:
+            print(
+                "Brak sekretow Telegrama - "
+                "raport nie zostal wyslany."
             )
-
-            if len(current) + len(block) > TELEGRAM_LIMIT:
-                messages.append(current)
-
-                current = (
-                    "🤖 <b>LUZIK PRZETARGI AI 2.12 "
-                    "– ciag dalszy</b>\n\n"
-                )
-
-            current += block
-
     else:
-        current += (
+        header += (
             "Brak ogloszen spelniajacych kryteria.\n"
         )
 
-    if current:
-        messages.append(current)
-
-    if BOT_TOKEN and CHAT_ID:
-        for message in messages:
-            send_telegram(message)
-
-        print("Raport wyslany do Telegrama.")
-
-    else:
-        print(
-            "Brak sekretow Telegrama - "
-            "raport nie zostal wyslany."
-        )
+        if BOT_TOKEN and CHAT_ID:
+            send_telegram(header)
+            print("Raport wyslany do Telegrama.")
+        else:
+            print(
+                "Brak sekretow Telegrama - "
+                "raport nie zostal wyslany."
+            )
 
 
 if __name__ == "__main__":
