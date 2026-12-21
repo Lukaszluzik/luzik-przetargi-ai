@@ -1,661 +1,243 @@
-
 import os
 import re
 import html
 import requests
-
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from html.parser import HTMLParser
-
 
 # ============================================================
-# LUZIK PRZETARGI AI 2.5
-# Monitoring BZP - woj. pomorskie i kujawsko-pomorskie
+# LUZIK PRZETARGI AI 2.6
+# Filtr dostaw, zakupów i serwisu sprzętu ogrodowego/budowlanego
 # ============================================================
 
 API_URL = "https://ezamowienia.gov.pl/mo-board/api/v1/notice"
-
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-
 PAGE_SIZE = 500
 DAYS_BACK = 7
 MAX_RESULTS = 10
-
-TARGET_PROVINCES = {"PL22", "PL04"}
+TELEGRAM_LIMIT = 3500
+REGION_CODES = {"PL22", "PL04"}  # pomorskie, kujawsko-pomorskie
 TIMEZONE = ZoneInfo("Europe/Warsaw")
 
-HEADERS = {
-    "User-Agent": "LuzikPrzetargiAI/2.5",
-    "Accept": "application/json"
-}
-
-TELEGRAM_LIMIT = 3500
-
-
-# ============================================================
-# PRIORYTETOWI ZAMAWIAJACY
-# ============================================================
-
-PRIORITY_BUYERS = [
-    "PKP",
-    "PKP PLK",
-    "PKP INTERCITY",
-    "ORLEN",
-    "ENERGA",
-    "PGE",
-    "ENEA",
-    "PORT",
-    "ZARZAD PORTU",
-    "WODOCIAGI",
-    "GOSPODARKA KOMUNALNA",
-    "ZARZAD DROG",
-    "LOTNISKO",
-    "MIEJSKI ZAKLAD",
-    "PRZEDSIEBIORSTWO KOMUNALNE"
-]
-
-
-# ============================================================
-# KATEGORIE SPRZETU
-# UWAGA: wszystkie wzorce zapisane bez polskich znakow
-# ============================================================
-
-CATEGORIES = {
-    "Roboty koszace Husqvarna Automower": [
-        r"\bautomower\b",
-        r"\brobot(?:y|a)? koszac",
-        r"\brobot(?:y|a)? do koszenia",
-        r"\brobot(?:y|a)? kosia",
-        r"\bnera\b.{0,50}\bkosz",
-        r"\bkosz.{0,50}\bnera"
-    ],
-
-    "Kosiarki": [
-        r"\bkosiark",
-        r"\bkosiarka spalinowa\b",
-        r"\bkosiarka akumulatorowa\b",
-        r"\bkosiarka samojezdna\b"
-    ],
-
-    "Kosy i podkaszarki": [
-        r"\bpodkaszark",
-        r"\bkosa spalinow",
-        r"\bkosy spalinow",
-        r"\bkosa akumulatorow",
-        r"\bkosy akumulatorow",
-        r"\bwykaszark"
-    ],
-
-    "Pilarki": [
-        r"\bpilark",
-        r"\bpila lancuchow",
-        r"\bpily lancuchow",
-        r"\bpilarka do drewna"
-    ],
-
-    "Dmuchawy i odkurzacze do lisci": [
-        r"\bdmuchaw",
-        r"\bodkurzacz.{0,40}\blisci",
-        r"\bdmuchaw.{0,40}\blisci"
-    ],
-
-    "Odsniezarki": [
-        r"\bodsniezark",
-        r"\bmaszyna do odsniezania"
-    ],
-
-    "Ridery ogrodowe": [
-        r"\brider(?:y|a|em|ow)?\b",
-        r"\btraktorek koszacy",
-        r"\btraktorek ogrodowy"
-    ],
-
-    "Traktory ogrodowe": [
-        r"\btraktor(?:y)? ogrodow",
-        r"\btraktor(?:y)? kosz",
-        r"\btraktory do koszenia"
-    ],
-
-    "Wertykulatory i aeratory": [
-        r"\bwertykulator",
-        r"\baerator",
-        r"\bglebogryzark"
-    ],
-
-    "Nozyce i rozdrabniacze": [
-        r"\bnozyc.{0,30}\bzywoplot",
-        r"\bnozyce do zywoplotu",
-        r"\brozdrabniacz.{0,30}\bgal[eę]zi",
-        r"\brebak"
-    ],
-
-    "Zageszczarki i ubijaki": [
-        r"\bzageszczark",
-        r"\bubijak.{0,20}stopow",
-        r"\bstopa wibracyjna",
-        r"\bplyta wibracyjna"
-    ],
-
-    "Przecinarki": [
-        r"\bprzecinark.{0,40}\bbeton",
-        r"\bprzecinark.{0,40}\basfalt",
-        r"\bprzecinarka jezdna",
-        r"\bprzecinarka reczna"
-    ],
-
-    "Wiertnice i narzedzia budowlane": [
-        r"\bwiertnic.{0,40}\brdzeniow",
-        r"\bwiertnic.{0,40}\bbeton",
-        r"\bmlot wyburzeniow",
-        r"\bbruzdownic",
-        r"\bszlifierka katowa",
-        r"\bwiertnic.{0,30}\bdo betonu"
-    ],
-
-    "Agregaty i generatory": [
-        r"\bagregat.{0,30}\bpradotworcz",
-        r"\bgenerator.{0,30}\bpradu",
-        r"\bagregat inwertorow",
-        r"\bagregat spawalnicz"
-    ],
-
-    "Pompy i urzadzenia cisnieniowe": [
-        r"\bmotopomp",
-        r"\bpompa zatapialna",
-        r"\bpompy zatapialne",
-        r"\bpompa spalinowa",
-        r"\bpompa do wody",
-        r"\bpompy do wody",
-        r"\bpompa wysokocisnieniowa",
-        r"\bsprezark",
-        r"\bmyjka cisnieniowa"
-    ]
-}
-
-
-# ============================================================
-# NORMALIZACJA TEKSTU
-# ============================================================
 
 def normalize(value):
-
-    if value is None:
-        return ""
-
-    value = str(value).lower()
-
+    """Ujednolica polskie znaki, HTML i wielkość liter."""
+    value = html.unescape(str(value or ""))
+    value = value.replace("ł", "l").replace("Ł", "l")
+    value = value.lower()
     replacements = {
-        "ą": "a",
-        "ć": "c",
-        "ę": "e",
-        "ł": "l",
-        "ń": "n",
-        "ó": "o",
-        "ś": "s",
-        "ź": "z",
-        "ż": "z"
+        "ą": "a", "ć": "c", "ę": "e", "ń": "n",
+        "ó": "o", "ś": "s", "ź": "z", "ż": "z",
     }
-
     for old, new in replacements.items():
         value = value.replace(old, new)
-
-    value = re.sub(r"\s+", " ", value)
-
-    return value.strip()
-
-
-# ============================================================
-# CZYSZCZENIE HTML
-# ============================================================
-
-class NoticeHTMLParser(HTMLParser):
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts = []
-        self.skip_depth = 0
-
-        self.skip_tags = {
-            "style",
-            "script",
-            "head",
-            "noscript",
-            "svg"
-        }
-
-    def handle_starttag(self, tag, attrs):
-
-        tag = tag.lower()
-
-        if tag in self.skip_tags:
-            self.skip_depth += 1
-            return
-
-        if self.skip_depth == 0:
-            if tag in {
-                "p", "div", "br", "li", "tr",
-                "td", "th", "h1", "h2", "h3",
-                "h4", "section", "article"
-            }:
-                self.parts.append(" ")
-
-    def handle_endtag(self, tag):
-
-        tag = tag.lower()
-
-        if tag in self.skip_tags and self.skip_depth > 0:
-            self.skip_depth -= 1
-            return
-
-        if self.skip_depth == 0:
-            if tag in {
-                "p", "div", "br", "li", "tr",
-                "td", "th", "h1", "h2", "h3",
-                "h4", "section", "article"
-            }:
-                self.parts.append(" ")
-
-    def handle_data(self, data):
-
-        if self.skip_depth == 0:
-            self.parts.append(data)
+    value = re.sub(r"<script\b[^>]*>.*?</script>", " ", value, flags=re.I | re.S)
+    value = re.sub(r"<style\b[^>]*>.*?</style>", " ", value, flags=re.I | re.S)
+    value = re.sub(r"<[^>]+>", " ", value)
+    value = re.sub(r"[^a-z0-9]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
 
 
-def clean_html(value):
+# Wzorce uwzględniające najczęstsze polskie odmiany. Każdy wzorzec
+# opisuje konkretną nazwę sprzętu, a nie ogólne słowo typu "urządzenie".
+CATEGORIES = {
+    "Roboty koszące Husqvarna Automower": [
+        r"\bautomower\b",
+        r"\brobot(?:y|a|ow|em|om|ach)? kosz(?:acy|ace|acego|acych|aca|acym)?\b",
+        r"\brobot(?:y|a|ow|em|om|ach)? do koszenia\b",
+    ],
+    "Kosiarki": [
+        r"\bkosiark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+        r"\bkosi(?:arka|arki|arek|arke|arke|arkach|arkami|arkom)\b",
+    ],
+    "Kosy i podkaszarki": [
+        r"\bkos(?:a|y|e|ę|ą|om|ami)? spalinow\w*\b",
+        r"\bpodkaszark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+        r"\bpodkas(?:zarka|zarki|zarek|zarke|zarkach|zarkami)\b",
+        r"\bwykaszark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+    ],
+    "Pilarki łańcuchowe": [
+        r"\bpilark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+        r"\bpilar(?:ka|ki|ek|ke|kach|kami|kom)\b",
+        r"\bpil(?:a|y)r(?:ka|ki|ek)\b",
+        r"\bpil(?:a|y) lancuchow\w*\b",
+        r"\bpil(?:a|y) do drewna\b",
+    ],
+    "Dmuchawy i odkurzacze do liści": [
+        r"\bdmuchaw(?:a|y|e|ę|ą|ach|ami|om)\b",
+        r"\bodkurzacz(?:e|y|a|em|ami|ach)? do lisci\b",
+        r"\bodkurzacz(?:e|y|a|em|ami|ach)? ogrodow\w*\b",
+    ],
+    "Odśnieżarki": [
+        r"\bodsniezark(?:a|i|e|ę|ą|ach|ami|om)\b",
+        r"\bodsn(?:iezarka|iezarki|iezarek)\b",
+    ],
+    "Ridery ogrodowe": [
+        r"\brider(?:y|a|em|ze|ow|ami)? ogrodow\w*\b",
+        r"\brider(?:y|a|em|ze|ow|ami)? koszac\w*\b",
+    ],
+    "Traktory ogrodowe": [
+        r"\btraktor(?:y|a|em|ze|ow|ami)? ogrodow\w*\b",
+        r"\btraktork(?:i|a|ow|iem|iemu|ami)? ogrodow\w*\b",
+    ],
+    "Wertykulatory, aeratory i glebogryzarki": [
+        r"\bwertykulator(?:y|a|em|ze|ow|ami)?\b",
+        r"\baerator(?:y|a|em|ze|ow|ami)?\b",
+        r"\bglebogryzark(?:a|i|e|ę|ą|ach|ami|om)\b",
+    ],
+    "Nożyce i rozdrabniacze": [
+        r"\bnozyc(?:e|ami|ach)? do zywoplot\w*\b",
+        r"\bnozyc(?:e|ami|ach)? do zywoplotu\b",
+        r"\brozdrabniacz(?:e|y|a|em|ami|ach)? (?:do )?gal(?:e|ezi|az)i\w*\b",
+        r"\brebak(?:i|a|iem|ami|ow)?\b",
+    ],
+    "Zagęszczarki i ubijaki": [
+        r"\b zageszczark(?:a|i|e|ę|ą|ach|ami|om)\b",
+        r"\bzageszczark(?:a|i|e|ę|ą|ach|ami|om)\b",
+        r"\bubijak(?:i|a|iem|ami|ow)? stopow\w*\b",
+        r"\bplyt(?:a|y|e|e|ami) wibracyjn\w*\b",
+    ],
+    "Przecinarki do betonu i asfaltu": [
+        r"\bprzecinark(?:a|i|e|ę|ą|ach|ami|om)\b",
+        r"\bprzecinark(?:a|i|e|ę|ą|ach|ami|om) do (?:betonu|asfaltu)\b",
+        r"\bprzecinark(?:a|i|e|ę|ą|ach|ami|om) jezdn\w*\b",
+    ],
+    "Wiertnice i narzędzia budowlane": [
+        r"\bwiertnic(?:a|e|y|ę|ą|ach|ami|om)\b",
+        r"\bwiertnic(?:a|e|y|ę|ą|ach|ami|om) rdzeniow\w*\b",
+        r"\bmlot(?:y|a|em|ach|ami)? wyburzeniow\w*\b",
+        r"\bmlot(?:y|a|em|ach|ami)? udarow\w*\b",
+        r"\bszlifierk(?:a|i|e|ę|ą|ach|ami|om) katow\w*\b",
+        r"\bbruzdownic(?:a|e|y|ę|ą|ach|ami|om)\b",
+    ],
+    "Agregaty i generatory": [
+        r"\bagregat(?:y|u|em|ach|ami|ow)? pradotworcz\w*\b",
+        r"\bgenerator(?:y|a|em|ze|ach|ami|ow)?\b",
+        r"\bagregat(?:y|u|em|ach|ami|ow)? inwertorow\w*\b",
+        r"\bagregat(?:y|u|em|ach|ami|ow)? spawalnicz\w*\b",
+    ],
+    "Pompy, sprężarki i myjki": [
+        r"\bpomp(?:a|y|e|ę|ą|ach|ami|om) (?:do wody|zatapialn\w*|spalinow\w*|glebinow\w*|powierzchniow\w*)\b",
+        r"\bmotopomp(?:a|y|e|ę|ą|ach|ami|om)\b",
+        r"\bpomp\w* zatapialn\w*\b",
+        r"\bsprezark(?:a|i|e|ę|ą|ach|ami|om)\b",
+        r"\bkompresor(?:y|a|em|ze|ach|ami|ow)?\b",
+        r"\bmyjk(?:a|i|e|ę|ą|ach|ami|om) cisnieniow\w*\b",
+    ],
+}
 
-    if not value:
-        return ""
+COMPILED_CATEGORIES = {
+    category: [re.compile(pattern) for pattern in patterns]
+    for category, patterns in CATEGORIES.items()
+}
 
-    try:
-        parser = NoticeHTMLParser()
-        parser.feed(str(value))
-        parser.close()
+PURCHASE_SERVICE_CONTEXT = re.compile(
+    r"\b(dostaw\w*|zakup\w*|sprzedaz\w*|nabyci\w*|kupn\w*|"
+    r"napraw\w*|serwis\w*|przeglad\w*|konserwac\w*|utrzymani\w*|"
+    r"czesci zamienn\w*|material\w* eksploatacyjn\w*)\b"
+)
 
-        text = " ".join(parser.parts)
+IRRELEVANT_TITLE = re.compile(
+    r"\b(paliw\w*|olej opalow\w*|olej opalow\w*|zywnosc\w*|zywieni\w*|"
+    r"posilk\w*|catering\w*|sprzatan\w*|utrzymani\w* czystosc\w*|"
+    r"fotowoltaik\w*|energia elektr\w*|gaz ziemn\w*|ubezpieczen\w*|"
+    r"oprogramowan\w*|licencj\w*|remont\w* budynk\w*|robot\w* budowlan\w*|"
+    r"armatur\w*|rur\w*|zawor\w*|kanalizac\w*|wodociag\w*)\b"
+)
 
-    except Exception:
+RENTAL_TITLE = re.compile(
+    r"\b(wynajem|wypozyczen\w*|dzierzaw\w*|najem)\b"
+)
 
-        text = re.sub(
-            r"<(style|script|head)[^>]*>.*?</\1>",
-            " ",
-            str(value),
-            flags=re.IGNORECASE | re.DOTALL
-        )
+PRIORITY_BUYERS = re.compile(
+    r"\b(pkp|pkp plk|pkp intercity|orlen|energa|pge|enea|port|"
+    r"wodociag\w*|gospodark\w* komunaln\w*|zarzad drog\w*|lotnisk\w*)\b"
+)
 
-        text = re.sub(r"<[^>]+>", " ", text)
-
-    text = html.unescape(text)
-    text = re.sub(r"\s+", " ", text)
-
-    return text.strip()
-
-
-# ============================================================
-# ODCZYT OGLOSZENIA
-# ============================================================
-
-def get_notice_text(notice):
-
-    title = notice.get("orderObject") or ""
-    cpv = notice.get("cpvCode") or ""
-    raw_body = notice.get("htmlBody") or ""
-
-    body = clean_html(raw_body)
-
-    return str(title), str(cpv), body
-
-
-# ============================================================
-# REGION
-# ============================================================
-
-def is_target_region(notice):
-
-    province = normalize(
-        notice.get("organizationProvince", "")
-    )
-
-    if province in {"pl22", "pl04"}:
-        return True
-
-    if "pomorsk" in province:
-        return True
-
-    if "kujawsko" in province:
-        return True
-
-    return False
-
-
-# ============================================================
-# WYKLUCZANIE WYNAJMU
-# ============================================================
-
-RENTAL_PATTERNS = [
-    r"\bwynajem\b",
-    r"\bwypozycz",
-    r"\bdzierzaw",
-    r"\bnajem\b"
-]
-
-
-def is_rental_notice(title):
-
-    text = normalize(title)
-
-    return any(
-        re.search(pattern, text)
-        for pattern in RENTAL_PATTERNS
-    )
-
-
-# ============================================================
-# WYKLUCZANIE OBCEGO PRZEDMIOTU ZAMOWIENIA
-# ============================================================
-
-# Te słowa blokują dopasowanie pochodzące wyłącznie
-# z przypadkowej wzmianki w treści ogłoszenia.
-# Nie blokują ogłoszenia, jeśli sprzęt występuje w tytule.
-
-IRRELEVANT_TITLE_PATTERNS = [
-    r"\bpaliwa\b",
-    r"\bpaliw\b",
-    r"\bbenzyn",
-    r"\bolej napedow",
-    r"\bposilk",
-    r"\bzywnosc",
-    r"\bartykuly spozywcz",
-    r"\buslugi sprzatan",
-    r"\bubezpieczen",
-    r"\benergia elektrycz",
-    r"\bgaz ziemny"
-]
-
-
-def has_irrelevant_title(title):
-
-    text = normalize(title)
-
-    return any(
-        re.search(pattern, text)
-        for pattern in IRRELEVANT_TITLE_PATTERNS
-    )
-
-
-# ============================================================
-# WYKRYWANIE KATEGORII I KONKRETNYCH FRAZ
-# ============================================================
 
 def find_category_matches(text):
-
-    found = {}
-
-    for category, patterns in CATEGORIES.items():
-
-        matched_terms = []
-
-        for pattern in patterns:
-
-            for match in re.finditer(
-                pattern,
-                text,
-                re.IGNORECASE
-            ):
-
-                term = match.group(0).strip()
-
-                if term and term not in matched_terms:
-                    matched_terms.append(term)
-
-        if matched_terms:
-            found[category] = matched_terms
-
+    normalized = normalize(text)
+    found = []
+    for category, patterns in COMPILED_CATEGORIES.items():
+        if any(pattern.search(normalized) for pattern in patterns):
+            found.append(category)
     return found
 
 
-# ============================================================
-# KONTEKST ZAKUPU / DOSTAWY / SERWISU
-# ============================================================
-
-PROCUREMENT_CONTEXT_PATTERNS = [
-    r"\bdostaw",
-    r"\bzakup",
-    r"\bsprzedaz",
-    r"\bzamowien",
-    r"\bnapraw",
-    r"\bserwis",
-    r"\bprzeglad",
-    r"\bkonserw",
-    r"\bczesci zamien",
-    r"\bwymian",
-    r"\bremont",
-    r"\bregenerac",
-    r"\bwyposazen",
-    r"\bdoposazen",
-    r"\bmodernizac"
-]
-
-
-SERVICE_PATTERNS = [
-    r"\bserwis",
-    r"\bnapraw",
-    r"\bprzeglad",
-    r"\bkonserw",
-    r"\bczesci zamien",
-    r"\bobsluga technicz",
-    r"\bwymian",
-    r"\bregenerac"
-]
-
-
-def has_context_near_match(text, start, end, patterns):
-
-    # Sprawdzamy tylko fragment w poblizu nazwy sprzetu.
-    # Odlegle wzmianki w dokumentacji nie wystarcza.
-
-    left = max(0, start - 220)
-    right = min(len(text), end + 220)
-
-    context = text[left:right]
-
-    return any(
-        re.search(pattern, context)
-        for pattern in patterns
-    )
-
-
 def find_contextual_body_matches(body):
-
-    accepted = {}
-
-    for category, patterns in CATEGORIES.items():
-
-        matched_terms = []
-
+    normalized = normalize(body)
+    found = []
+    for category, patterns in COMPILED_CATEGORIES.items():
         for pattern in patterns:
-
-            for match in re.finditer(
-                pattern,
-                body,
-                re.IGNORECASE
-            ):
-
-                if has_context_near_match(
-                    body,
-                    match.start(),
-                    match.end(),
-                    PROCUREMENT_CONTEXT_PATTERNS
-                ):
-
-                    term = match.group(0).strip()
-
-                    if term not in matched_terms:
-                        matched_terms.append(term)
-
-        if matched_terms:
-            accepted[category] = matched_terms
-
-    return accepted
+            for match in pattern.finditer(normalized):
+                start = max(0, match.start() - 220)
+                end = min(len(normalized), match.end() + 220)
+                context = normalized[start:end]
+                if PURCHASE_SERVICE_CONTEXT.search(context):
+                    found.append(category)
+                    break
+            if category in found:
+                break
+    return found
 
 
-def has_service_near_equipment(body, category_matches):
+def is_rental_notice(title):
+    # Wynajem odrzucamy, gdy jest głównym przedmiotem ogłoszenia (tytuł).
+    return bool(RENTAL_TITLE.search(normalize(title)))
 
-    for category, terms in category_matches.items():
-
-        for term in terms:
-
-            pattern = re.escape(term)
-
-            for match in re.finditer(
-                pattern,
-                body,
-                re.IGNORECASE
-            ):
-
-                if has_context_near_match(
-                    body,
-                    match.start(),
-                    match.end(),
-                    SERVICE_PATTERNS
-                ):
-                    return True
-
-    return False
-
-
-# ============================================================
-# PRIORYTETOWI ZAMAWIAJACY
-# ============================================================
-
-def is_priority_buyer(name):
-
-    name = normalize(name)
-
-    return any(
-        normalize(buyer) in name
-        for buyer in PRIORITY_BUYERS
-    )
-
-
-# ============================================================
-# PUNKTACJA OGLOSZENIA
-# ============================================================
 
 def score_notice(notice):
+    title = notice.get("orderObject", "")
+    body = notice.get("htmlBody", "") or notice.get("description", "")
+    title_matches = find_category_matches(title)
+    body_matches = find_contextual_body_matches(body)
 
-    title, cpv, body = get_notice_text(notice)
+    if is_rental_notice(title):
+        return 0, [], "wykluczono: wynajem w tytule"
 
-    title_n = normalize(title)
-    body_n = normalize(body)
-
-    # Najpierw szukamy sprzętu w tytule.
-    title_matches = find_category_matches(title_n)
-
-    # W treści akceptujemy wyłącznie sprzęt,
-    # którego wystąpienie ma kontekst zakupu lub serwisu.
-    body_matches = find_contextual_body_matches(body_n)
-
-    # Tytuł ma pierwszeństwo.
+    # Dopasowanie w tytule ma pierwszeństwo i nie wymaga dodatkowego kontekstu.
     if title_matches:
-
-        categories = dict(title_matches)
-
-        for category, terms in body_matches.items():
-
-            if category not in categories:
-                categories[category] = terms
-            else:
-                categories[category].extend(
-                    term for term in terms
-                    if term not in categories[category]
-                )
-
-        match_source = "title"
-
+        matches = list(dict.fromkeys(title_matches + body_matches))
+        score = 7 + min(2, len(title_matches) - 1)
     else:
-
-        # Obcy przedmiot zamówienia blokuje
-        # przypadkowe wzmianki w treści.
-        if has_irrelevant_title(title_n):
-            return None
-
+        # Obcy przedmiot zamówienia blokuje dopasowanie po przypadkowej wzmiance w body.
+        if IRRELEVANT_TITLE.search(normalize(title)):
+            return 0, [], "wykluczono: obcy przedmiot zamówienia"
         if not body_matches:
-            return None
+            return 0, [], "brak konkretnego sprzętu z kontekstem"
+        matches = body_matches
+        score = 2
 
-        categories = body_matches
-        match_source = "body"
-
-    score = 0
-    reasons = []
-
-    matched_terms = []
-
-    for category, terms in categories.items():
-
-        for term in terms:
-            matched_terms.append(term)
-
-    if title_matches:
-        score += 7
-        reasons.append("sprzet w tytule")
-
-    elif body_matches:
-        score += 2
-        reasons.append("sprzet w kontekscie zakupu lub serwisu")
-
-    # CPV nie daje punktow samodzielnie.
-    # Nie używamy tekstowego przypadkowego dopasowania CPV.
-
-    buyer = notice.get("organizationName") or ""
-
-    if is_priority_buyer(buyer):
+    buyer = normalize(notice.get("organizationName", ""))
+    if PRIORITY_BUYERS.search(buyer):
         score += 3
-        reasons.append("zamawiajacy priorytetowy")
 
-    # Husqvarna jest dodatkiem, a nie samodzielnym
-    # powodem dopasowania.
-    combined = title_n + " " + body_n
-
+    combined = normalize(title + " " + body)
     if "husqvarna" in combined:
         score += 1
-        reasons.append("Husqvarna")
-
-    # Serwis punktujemy tylko wtedy, gdy występuje
-    # w poblizu rozpoznanego sprzętu w treści.
-    if has_service_near_equipment(body_n, categories):
+    if re.search(r"\b(serwis|napraw|przeglad|konserwac)\w*\b", combined) and matches:
         score += 2
-        reasons.append("serwis konkretnego sprzetu")
 
-    return {
-        "score": score,
-        "title": title,
-        "buyer": buyer,
-        "city": notice.get("organizationCity", ""),
-        "province": notice.get("organizationProvince", ""),
-        "number": notice.get("noticeNumber", ""),
-        "bzp": notice.get("bzpNumber", ""),
-        "cpv": cpv,
-        "categories": list(categories.keys()),
-        "matched_terms": sorted(set(matched_terms)),
-        "reasons": reasons,
-        "match_source": match_source,
-        "body_length": len(body),
-        "body_preview": body[:1200],
-        "publication_date": notice.get("publicationDate", ""),
-        "deadline": notice.get("submittingOffersDate", "")
-    }
+    return score, matches, "dopasowano"
 
 
-# ============================================================
-# POBIERANIE OGLOSZEN
-# ============================================================
+def get_region_code(notice):
+    value = str(notice.get("organizationProvince", "") or "").strip().upper()
+    if value in REGION_CODES:
+        return value
+
+    # Obsługa odpowiedzi, w których API zwraca nazwę województwa.
+    normalized = normalize(value)
+    if "pomorsk" in normalized:
+        return "PL22"
+    if "kujawsko" in normalized or "kujawsko pomorsk" in normalized:
+        return "PL04"
+    return value
+
 
 def fetch_notices():
-
     now = datetime.now(TIMEZONE)
-
     date_to = now.date()
     date_from = date_to - timedelta(days=DAYS_BACK)
 
@@ -663,371 +245,247 @@ def fetch_notices():
         "NoticeType": "ContractNotice",
         "PublicationDateFrom": date_from.isoformat(),
         "PublicationDateTo": date_to.isoformat(),
-        "PageSize": PAGE_SIZE
+        "PageSize": PAGE_SIZE,
     }
 
-    print("===== LUZIK PRZETARGI AI 2.5 =====")
-    print("Okres:", date_from, "-", date_to)
-    print("Parametry API:", params)
-
+    headers = {"User-Agent": "LuzikPrzetargiAI/2.6"}
     response = requests.get(
         API_URL,
         params=params,
-        headers=HEADERS,
-        timeout=60
+        headers=headers,
+        timeout=45
     )
-
-    print("Status HTTP:", response.status_code)
-
     response.raise_for_status()
-
     data = response.json()
 
     if isinstance(data, list):
-        notices = data
+        return data, date_from, date_to
 
-    elif isinstance(data, dict):
-        notices = (
-            data.get("content")
-            or data.get("notices")
-            or data.get("data")
-            or []
-        )
+    if isinstance(data, dict):
+        for key in ("content", "items", "notices", "data"):
+            if isinstance(data.get(key), list):
+                return data[key], date_from, date_to
 
-    else:
-        notices = []
-
-    if not isinstance(notices, list):
-        notices = []
-
-    print("Pobrano ogloszen:", len(notices))
-
-    if len(notices) >= PAGE_SIZE:
-        print(
-            "UWAGA: API zwrocilo maksymalna liczbe rekordow. "
-            "Nie mozna potwierdzic kompletności wynikow."
-        )
-
-    if notices:
-
-        sample = notices[0]
-
-        print("Klucze przykladowego ogloszenia:")
-        print(list(sample.keys()))
-
-        possible_links = [
-            key for key in sample.keys()
-            if any(
-                word in key.lower()
-                for word in ["url", "link", "href"]
-            )
-        ]
-
-        print("Pola potencjalnych linkow:", possible_links)
-
-    return notices
+    raise ValueError("Nieoczekiwany format odpowiedzi API BZP.")
 
 
-# ============================================================
-# TELEGRAM
-# ============================================================
-
-def split_message(message, limit=TELEGRAM_LIMIT):
-
-    chunks = []
-    current = ""
-
-    for line in message.split("\n"):
-
-        if len(current) + len(line) + 1 > limit:
-
-            if current:
-                chunks.append(current)
-
-            current = line
-
-        else:
-
-            current += ("\n" if current else "") + line
-
-    if current:
-        chunks.append(current)
-
-    return chunks
+def telegram_escape(value):
+    value = str(value or "")
+    return (
+        value.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
 
 
-def send_telegram(message):
-
+def send_telegram(text):
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError(
-            "Brak TELEGRAM_BOT_TOKEN lub TELEGRAM_CHAT_ID."
+            "Brak TELEGRAM_BOT_TOKEN lub TELEGRAM_CHAT_ID w Secrets."
         )
 
-    url = (
-        "https://api.telegram.org/bot"
-        + BOT_TOKEN
-        + "/sendMessage"
-    )
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
-    chunks = split_message(message)
-
-    sent = 0
-
-    for chunk in chunks:
-
-        payload = {
+    response = requests.post(
+        url,
+        data={
             "chat_id": CHAT_ID,
-            "text": chunk,
+            "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True
-        }
+        },
+        timeout=30,
+    )
 
-        response = requests.post(
-            url,
-            json=payload,
-            timeout=30
-        )
+    response.raise_for_status()
+    result = response.json()
 
-        if response.status_code != 200:
-            print("Blad Telegram:", response.text)
-            response.raise_for_status()
-
-        sent += 1
-
-    return sent
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram zwrócił błąd: {result}")
 
 
-# ============================================================
-# FORMATOWANIE WIADOMOSCI
-# ============================================================
-
-def safe(value):
-
-    return html.escape(str(value or ""))
-
-
-def format_notice(item, index):
-
-    categories = ", ".join(item["categories"])
-    reasons = ", ".join(item["reasons"])
-    terms = ", ".join(item["matched_terms"])
+def build_message(notice, score, categories):
+    title = telegram_escape(notice.get("orderObject", "Brak tytułu"))
+    number = telegram_escape(notice.get("noticeNumber", "brak"))
+    buyer = telegram_escape(notice.get("organizationName", "Nie podano"))
+    city = telegram_escape(notice.get("organizationCity", ""))
+    province = telegram_escape(notice.get("organizationProvince", ""))
+    pub_date = telegram_escape(notice.get("publicationDate", ""))
+    deadline = telegram_escape(notice.get("submittingOffersDate", ""))
+    category_text = telegram_escape(", ".join(categories))
 
     return (
-        f"\n<b>{index}. {safe(item['title'])}</b>\n"
-        f"⭐ Punktacja: {item['score']}\n"
-        f"🏢 Zamawiajacy: {safe(item['buyer'])}\n"
-        f"📍 Miasto: {safe(item['city'])}\n"
-        f"📌 Wojewodztwo: {safe(item['province'])}\n"
-        f"📦 Kategorie: {safe(categories)}\n"
-        f"🔎 Rozpoznane frazy: {safe(terms)}\n"
-        f"🧠 Powody dopasowania: {safe(reasons)}\n"
-        f"📄 Numer: {safe(item['number'])}\n"
-        f"📄 BZP: {safe(item['bzp'])}\n"
-        f"📅 Publikacja: {safe(item['publication_date'])}\n"
-        f"⏰ Termin skladania ofert: {safe(item['deadline'])}\n"
-        f"📋 CPV: {safe(item['cpv'])}\n"
+        f"🎯 <b>{title}</b>\n"
+        f"📄 Numer: {number}\n"
+        f"🏢 Zamawiający: {buyer}\n"
+        f"📍 Lokalizacja: {city} {province}\n"
+        f"📅 Publikacja: {pub_date}\n"
+        f"⏳ Termin składania ofert: {deadline or 'nie podano'}\n"
+        f"🧰 Kategoria: {category_text}\n"
+        f"⭐ Wynik dopasowania: {score}\n"
     )
 
 
-# ============================================================
-# TEST REGUL FILTROWANIA
-# ============================================================
-
 def run_filter_tests():
-
     tests = [
-        {
-            "title": "Dostawa paliw plynnych dla potrzeb gminy",
-            "body": (
-                "Przedmiotem zamowienia jest dostawa benzyny "
-                "i oleju napedowego. W dokumentacji wspomniano "
-                "kosiarki i pilarki jako sprzet uzytkowany przez gmine."
-            ),
-            "expected": False
-        },
-        {
-            "title": "Dostawa kosiarek spalinowych",
-            "body": "Dostawa fabrycznie nowych kosiarek.",
-            "expected": True
-        },
-        {
-            "title": "Zakup pilarek lancuchowych",
-            "body": "Zakup pilarek do prac lesnych.",
-            "expected": True
-        },
-        {
-            "title": "Usluga naprawy kosiarek i podkaszarek",
-            "body": "Serwis, naprawa oraz przeglad kosiarek.",
-            "expected": True
-        },
-        {
-            "title": "Uslugi koszenia trawy",
-            "body": "Wykonanie uslugi koszenia terenow zielonych.",
-            "expected": False
-        },
-        {
-            "title": "Wynajem kosiarek",
-            "body": "Wynajem sprzetu ogrodowego.",
-            "expected": False
-        }
+        ("Dostawa kosiarek spalinowych", "", True),
+        ("Zakup pilarek łańcuchowych", "", True),
+        ("Usługa naprawy kosiarek i podkaszarek", "", True),
+        ("Dostawa zagęszczarki płytowej", "", True),
+        ("Przegląd agregatów prądotwórczych", "", True),
+        ("Dostawa odśnieżarek", "", True),
+        ("Dostawa robotów koszących Husqvarna Automower", "", True),
+        ("Dostawa pomp zatapialnych do wody", "", True),
+        (
+            "Dostawa paliw płynnych dla potrzeb gminy",
+            "Wykaz sprzętu obejmuje kosiarki",
+            False
+        ),
+        ("Usługi koszenia trawy", "", False),
+        ("Wynajem kosiarek spalinowych", "", False),
+        (
+            "Dostawa armatury hydraulicznej",
+            "Pompy i kosiarki wymienione w ogólnym katalogu",
+            False
+        ),
+        (
+            "Dostawa żywności",
+            "Naprawa kosiarek w innym postępowaniu",
+            False
+        ),
+        ("Zakup narzędzi i urządzeń", "", False),
     ]
 
-    print("\n===== TESTY FILTRA 2.5 =====")
+    failures = []
+    print("\n===== TESTY FILTRA 2.6 =====")
 
-    for test in tests:
-
+    for title, body, expected in tests:
         notice = {
-            "orderObject": test["title"],
-            "cpvCode": "",
-            "htmlBody": test["body"],
-            "organizationName": "Przykladowy zamawiajacy",
-            "organizationCity": "Test",
-            "organizationProvince": "PL04",
-            "noticeNumber": "TEST",
-            "bzpNumber": "TEST",
-            "publicationDate": "",
-            "submittingOffersDate": ""
+            "orderObject": title,
+            "htmlBody": body,
+            "organizationName": ""
         }
 
-        result = score_notice(notice)
-        passed = (result is not None) == test["expected"]
+        score, categories, _ = score_notice(notice)
+        actual = score > 0
+        status = "OK" if actual == expected else "BLAD"
 
         print(
-            ("OK" if passed else "BLAD"),
-            "|",
-            test["title"],
-            "|",
-            "Dopasowanie:",
-            result is not None
+            f"{status} | {title} | "
+            f"Dopasowanie: {actual} | "
+            f"Kategorie: {', '.join(categories) or '-'}"
         )
 
+        if actual != expected:
+            failures.append(title)
 
-# ============================================================
-# GLOWNA LOGIKA
-# ============================================================
+    if failures:
+        raise AssertionError(
+            "Testy filtra nie przeszły: " + "; ".join(failures)
+        )
+
+    print(
+        f"Wszystkie testy zakończone poprawnie: "
+        f"{len(tests)}/{len(tests)}"
+    )
+
 
 def main():
-
     run_filter_tests()
 
-    notices = fetch_notices()
+    print("\n===== LUZIK PRZETARGI AI 2.6 =====")
+
+    notices, date_from, date_to = fetch_notices()
+
+    print(f"Okres: {date_from} - {date_to}")
+    print(f"Pobrane ogłoszenia: {len(notices)}")
 
     regional = [
-        notice for notice in notices
-        if is_target_region(notice)
+        n for n in notices
+        if get_region_code(n) in REGION_CODES
     ]
 
-    print("Ogloszenia z wlasciwego regionu:", len(regional))
+    print(f"Regionalne ogłoszenia: {len(regional)}")
 
-    matches = []
-    unmatched = []
-    rental_excluded = 0
+    matched = []
+    rejected_rentals = 0
 
     for notice in regional:
+        score, categories, reason = score_notice(notice)
 
-        title, cpv, body = get_notice_text(notice)
+        if reason.startswith("wykluczono: wynajem"):
+            rejected_rentals += 1
 
-        if is_rental_notice(title):
-            rental_excluded += 1
-            continue
+        if score > 0:
+            matched.append((score, notice, categories))
 
-        result = score_notice(notice)
-
-        if result:
-
-            matches.append(result)
-
-            print("\n===== ROZPOZNANE DOPASOWANIE =====")
-            print("Tytul:", result["title"])
-            print("Kategorie:", result["categories"])
-            print("Rozpoznane frazy:", result["matched_terms"])
-            print("Powody:", result["reasons"])
-            print("Punktacja:", result["score"])
-
-        else:
-
-            unmatched.append({
-                "title": title,
-                "buyer": notice.get("organizationName", ""),
-                "city": notice.get("organizationCity", ""),
-                "province": notice.get("organizationProvince", ""),
-                "cpv": cpv,
-                "body": body
-            })
-
-    print("\nOgloszenia dopasowane:", len(matches))
-    print("Regionalne ogloszenia bez dopasowania:", len(unmatched))
-    print("Wykluczone wynajmy:", rental_excluded)
-
-    # Diagnostyka pierwszych 20 ogloszen bez dopasowania.
-
-    print("\n===== DIAGNOSTYKA OGLOSZEN BEZ DOPASOWANIA =====")
-
-    for index, item in enumerate(unmatched[:20], start=1):
-
-        print(f"\n--- Ogloszenie {index} ---")
-        print("Tytul:", item["title"])
-        print("Zamawiajacy:", item["buyer"])
-        print("Miasto:", item["city"])
-        print("Wojewodztwo:", item["province"])
-        print("CPV:", item["cpv"])
-        print("Dlugosc oczyszczonej tresci:", len(item["body"]))
-        print("Tresc:", item["body"][:1200])
-
-    # Ranking
-
-    matches.sort(
-        key=lambda item: item["score"],
+    matched.sort(
+        key=lambda item: (
+            item[0],
+            str(item[1].get("publicationDate", ""))
+        ),
         reverse=True
     )
 
-    selected = matches[:MAX_RESULTS]
+    selected = matched[:MAX_RESULTS]
 
-    print("\nWybrane do Telegrama:", len(selected))
+    print(f"Dopasowane: {len(matched)}")
+    print(f"Wyświetlane: {len(selected)}")
+    print(f"Wykluczone wynajmy: {rejected_rentals}")
 
     if not selected:
-
         message = (
-            "🤖 <b>LUZIK PRZETARGI AI 2.5</b>\n\n"
-            "Nie znaleziono pasujacych ogloszen.\n"
-            "Sprawdzono wojewodztwo pomorskie "
-            "i kujawsko-pomorskie.\n"
-            f"Liczba pobranych ogloszen: {len(notices)}\n"
-            f"Liczba regionalnych ogloszen: {len(regional)}"
+            "🤖 <b>LUZIK PRZETARGI AI 2.6</b>\n"
+            f"🕒 Raport: "
+            f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n\n"
+            f"📊 Pobrane ogłoszenia: {len(notices)}\n"
+            f"📍 Regionalne ogłoszenia: {len(regional)}\n"
+            "🎯 Dopasowane: 0\n"
+            "Brak ogłoszeń spełniających aktualne kryteria."
         )
 
-        send_telegram(message)
+        if BOT_TOKEN and CHAT_ID:
+            send_telegram(message)
 
-        print("Wyslano informacje o braku dopasowan.")
+        print("Brak dopasowań.")
         return
 
-    now = datetime.now(TIMEZONE).strftime("%Y-%m-%d %H:%M")
-
-    message = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.5</b>\n"
-        f"🕒 Raport: {safe(now)}\n\n"
-        f"📊 Pobrane ogloszenia: {len(notices)}\n"
-        f"📍 Regionalne ogloszenia: {len(regional)}\n"
-        f"🎯 Dopasowane: {len(matches)}\n"
-        f"📨 Wyswietlane: {len(selected)}\n"
-        f"🚫 Wykluczone wynajmy: {rental_excluded}\n"
-        "\n<b>NAJLEPSZE DOPASOWANIA:</b>\n"
+    header = (
+        "🤖 <b>LUZIK PRZETARGI AI 2.6</b>\n"
+        f"🕒 Raport: "
+        f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n\n"
+        f"📊 Pobrane ogłoszenia: {len(notices)}\n"
+        f"📍 Regionalne ogłoszenia: {len(regional)}\n"
+        f"🎯 Dopasowane: {len(matched)}\n"
+        f"📨 Wyświetlane: {len(selected)}\n"
+        f"🚫 Wykluczone wynajmy: {rejected_rentals}\n\n"
     )
 
-    for index, item in enumerate(selected, start=1):
-        message += format_notice(item, index)
+    messages = []
+    current = header
 
-    message += (
-        "\n<i>Wyniki sa automatycznie dopasowywane "
-        "na podstawie przedmiotu zamowienia i kontekstu "
-        "w dokumentacji. Przed zlozeniem oferty nalezy "
-        "sprawdzic dokumentacje u zamawiajacego.</i>"
+    for score, notice, categories in selected:
+        block = build_message(notice, score, categories) + "\n"
+
+        if len(current) + len(block) > TELEGRAM_LIMIT:
+            messages.append(current)
+            current = (
+                "🤖 <b>LUZIK PRZETARGI AI 2.6 – ciąg dalszy</b>\n\n"
+            )
+
+        current += block
+
+    if current:
+        messages.append(current)
+
+    for message in messages:
+        if BOT_TOKEN and CHAT_ID:
+            send_telegram(message)
+
+    print(
+        "Raport przygotowany i wysłany "
+        "(jeśli ustawiono sekrety Telegrama)."
     )
-
-    sent = send_telegram(message)
-
-    print("Wiadomosci wyslane na Telegram:", sent)
-    print("===== KONIEC LUZIK PRZETARGI AI 2.5 =====")
 
 
 if __name__ == "__main__":
