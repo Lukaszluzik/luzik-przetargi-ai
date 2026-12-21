@@ -1,12 +1,30 @@
-REGION_CODES = {"PL22", "PL04"}  # pomorskie, kujawsko-pomorskie
+import os
+import re
+import html
+import requests
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+# ============================================================
+# LUZIK PRZETARGI AI 2.6-DIAGNOSTYKA
+# Dostawy, zakupy, naprawy i serwis sprzetu
+# ============================================================
+
+API_URL = "https://ezamowienia.gov.pl/mo-board/api/v1/notice"
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+PAGE_SIZE = 500
+DAYS_BACK = 7
+MAX_RESULTS = 10
+TELEGRAM_LIMIT = 3500
+REGION_CODES = {"PL22", "PL04"}
 TIMEZONE = ZoneInfo("Europe/Warsaw")
 
 
 def normalize(value):
-    """Ujednolica polskie znaki, HTML i wielkość liter."""
+    """Usuwa HTML, zamienia polskie znaki i upraszcza tekst."""
     value = html.unescape(str(value or ""))
-    value = value.replace("ł", "l").replace("Ł", "l")
-    value = value.lower()
+    value = value.replace("ł", "l").replace("Ł", "l").lower()
     replacements = {
         "ą": "a", "ć": "c", "ę": "e", "ń": "n",
         "ó": "o", "ś": "s", "ź": "z", "ż": "z",
@@ -20,41 +38,13 @@ def normalize(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
-# Wzorce uwzględniające najczęstsze polskie odmiany. Każdy wzorzec
-# opisuje konkretną nazwę sprzętu, a nie ogólne słowo typu "urządzenie".
-CATEGORIES = {
-    "Roboty koszące Husqvarna Automower": [
-        r"\bautomower\b", r"\brobot(?:y|a|ow|em|om|ach)? kosz(?:acy|ace|acego|acych|aca|acym)?\b",
-        r"\brobot(?:y|a|ow|em|om|ach)? do koszenia\b",
-    ],
-    "Kosiarki": [
-        r"\bkosiark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
-        r"\bkosi(?:arka|arki|arek|arke|arke|arkach|arkami|arkom)\b",
-    ],
-    "Kosy i podkaszarki": [
-        r"\bkos(?:a|y|e|ę|ą|om|ami)? spalinow\w*\b",
-        r"\bpodkaszark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
-        r"\bpodkas(?:zarka|zarki|zarek|zarke|zarkach|zarkami)\b",
-        r"\bwykaszark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
-    ],
-    "Pilarki łańcuchowe": [
-        r"\bpilark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
-        r"\bpilar(?:ka|ki|ek|ke|kach|kami|kom)\b",
-        r"\bpil(?:a|y)r(?:ka|ki|ek)\b",
-        r"\bpil(?:a|y) lancuchow\w*\b",
-        r"\bpil(?:a|y) do drewna\b",
-    ],
-    "Dmuchawy i odkurzacze do liści": [
-        r"\bdmuchaw(?:a|y|e|ę|ą|ach|ami|om)\b",
-        r"\bodkurzacz(?:e|y|a|em|ami|ach)? do lisci\b",
-        r"\bodkurzacz(?:e|y|a|em|ami|ach)? ogrodow\w*\b",
-    ],
-    "Odśnieżarki": [
-        r"\bodsniezark(?:a|i|e|ę|ą|ach|ami|om)\b",
-        r"\bodsn(?:iezarka|iezarki|iezarek)\b",
-    ],
-    "Ridery ogrodowe": [
-        r"\brider(?:y|a|em|ze|ow|ami)? ogrodow\w*\b",
-        r"\brider(?:y|a|em|ze|ow|ami)? koszac\w*\b",
-    ],
-    "Traktory ogrodowe": [
+# Jedna nazwa kategorii i jeden wzorzec regex dla kazdej grupy.
+# Wzorce dzialaja na tekscie po normalize(), czyli bez polskich znakow.
+CATEGORIES = (
+    ("Roboty koszace Husqvarna Automower", r"\bautomower\b|\brobot(?:y|a|ow|em|om|ach)? kosz\w*|\brobot(?:y|a|ow|em|om|ach)? do koszenia\b"),
+    ("Kosiarki", r"\bkosiark(?:a|i|e|ach|ami|om)\b|\bkosiarek\b"),
+    ("Kosy i podkaszarki", r"\bkos(?:a|y|e|om|ami) spalinow\w*\b|\bpodkaszark(?:a|i|e|ach|ami|om)\b|\bpodkaszarek\b|\bwykaszark(?:a|i|e|ach|ami|om)\b"),
+    ("Pilarki lancuchowe", r"\bpilark(?:a|i|e|ach|ami|om)\b|\bpilarek\b|\bpil(?:a|y) lancuchow\w*\b|\bpil(?:a|y) do drewna\b"),
+    ("Dmuchawy i odkurzacze do lisci", r"\bdmuchaw(?:a|y|e|ach|ami|om)\b|\bodkurzacz\w* do lisci\b|\bodkurzacz\w* ogrodow\w*\b"),
+    ("Odsniezarki", r"\bodsniezark(?:a|i|e|ach|ami|om)\b|\bodsniezarek\b"),
+    ("Ridery ogrodowe", r"\brider\w* ogrodow\w*\b|\brider\w* koszac\w*\b"),
