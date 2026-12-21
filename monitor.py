@@ -1,3 +1,4 @@
+
 import os
 import re
 import html
@@ -6,7 +7,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 # ============================================================
-# LUZIK PRZETARGI AI 2.6 - DIAGNOSTYKA
+# LUZIK PRZETARGI AI 2.7
 # ============================================================
 
 API_URL = "https://ezamowienia.gov.pl/mo-board/api/v1/notice"
@@ -108,7 +109,7 @@ CATEGORIES = (
 
     (
         "Odsniezarki",
-        r"\bodsniezark\w*\b"
+        r"\bodsniez(?:ark\w*|arek|arce)\b"
     ),
 
     (
@@ -357,7 +358,7 @@ def fetch_notices():
     }
 
     headers = {
-        "User-Agent": "LuzikPrzetargiAI/2.6-diagnostics"
+        "User-Agent": "LuzikPrzetargiAI/2.7"
     }
 
     response = requests.get(
@@ -491,32 +492,43 @@ def run_filter_tests():
         ("Usluga naprawy kosiarek i podkaszarek", "", True),
         ("Dostawa zageszczarki plytowej", "", True),
         ("Przeglad agregatow pradotworczych", "", True),
+
+        # Testy roznych odmian slowa odsniezarka
         ("Dostawa odsniezarek", "", True),
+        ("Dostawa odsniezarki", "", True),
+        ("Zakup odsniezarka", "", True),
+        ("Dostawa odsniezarkami", "", True),
+
         ("Dostawa robotow koszacych Husqvarna Automower", "", True),
         ("Dostawa pomp zatapialnych do wody", "", True),
+
         (
             "Dostawa paliw plynnych dla gminy",
             "W wykazie sprzetu wspomniano kosiarki.",
             False
         ),
+
         ("Uslugi koszenia trawy", "", False),
         ("Wynajem kosiarek spalinowych", "", False),
+
         (
             "Dostawa armatury hydraulicznej",
             "Pompy wspomniane w wykazie katalogowym.",
             False
         ),
+
         (
             "Dostawa zywnosci",
             "Naprawa kosiarek w innym postepowaniu.",
             False
         ),
+
         ("Zakup narzedzi i urzadzen", "", False),
     )
 
     failures = []
 
-    print("\n===== TESTY FILTRA 2.6 =====")
+    print("\n===== TESTY FILTRA 2.7 =====")
 
     for title, body, expected in tests:
 
@@ -622,7 +634,7 @@ def main():
     run_filter_tests()
 
     print(
-        "\n===== LUZIK PRZETARGI AI 2.6-DIAGNOSTYKA ====="
+        "\n===== LUZIK PRZETARGI AI 2.7 ====="
     )
 
     notices, date_from, date_to = fetch_notices()
@@ -644,7 +656,6 @@ def main():
 
     print(f"Regionalne ogloszenia: {len(regional)}")
 
-    # Pokazujemy wszystkie ogloszenia z obu wojewodztw.
     print_diagnostics(regional)
 
     matched = []
@@ -674,11 +685,10 @@ def main():
     print(f"Wyswietlane: {len(selected)}")
     print(f"Wykluczone wynajmy: {rejected_rentals}")
 
-    # Raport zerowy.
     if not selected:
 
         report = (
-            "🤖 <b>LUZIK PRZETARGI AI 2.6</b>\n"
+            "🤖 <b>LUZIK PRZETARGI AI 2.7</b>\n"
             f"🕒 Raport: "
             f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n\n"
             f"📊 Pobrane ogloszenia: {len(notices)}\n"
@@ -693,9 +703,8 @@ def main():
         print("Brak dopasowan.")
         return
 
-    # Naglowek raportu.
     header = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.6</b>\n"
+        "🤖 <b>LUZIK PRZETARGI AI 2.7</b>\n"
         f"🕒 Raport: "
         f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n\n"
         f"📊 Pobrane ogloszenia: {len(notices)}\n"
@@ -720,7 +729,7 @@ def main():
             messages.append(current)
 
             current = (
-                "🤖 <b>LUZIK PRZETARGI AI 2.6 - ciag dalszy</b>\n\n"
+                "🤖 <b>LUZIK PRZETARGI AI 2.7 - ciag dalszy</b>\n\n"
             )
 
         current += block
