@@ -48,3 +48,12 @@ CATEGORIES = (
     ("Dmuchawy i odkurzacze do lisci", r"\bdmuchaw(?:a|y|e|ach|ami|om)\b|\bodkurzacz\w* do lisci\b|\bodkurzacz\w* ogrodow\w*\b"),
     ("Odsniezarki", r"\bodsniezark(?:a|i|e|ach|ami|om)\b|\bodsniezarek\b"),
     ("Ridery ogrodowe", r"\brider\w* ogrodow\w*\b|\brider\w* koszac\w*\b"),
+    ("Traktory ogrodowe", r"\btraktor\w* ogrodow\w*\b|\btraktork\w* ogrodow\w*\b"),
+    ("Wertykulatory, aeratory i glebogryzarki", r"\bwertykulator\w*\b|\baerator\w*\b|\bglebogryzark(?:a|i|e|ach|ami|om)\b|\bglebogryzarek\b"),
+    ("Nozyce i rozdrabniacze", r"\bnozyc\w* do zywoplot\w*\b|\brozdrabniacz\w* do gal\w*\b|\brozdrabniacz\w* gal\w*\b|\brebak\w*\b"),
+    ("Zageszczarki i ubijaki", r"\bzageszczark(?:a|i|e|ach|ami|om)\b|\bzageszczarek\b|\bubijak\w* stopow\w*\b|\bplyt\w* wibracyjn\w*\b"),
+    ("Przecinarki do betonu i asfaltu", r"\bprzecinark\w*\b"),
+    ("Wiertnice i narzedzia budowlane", r"\bwiertnic\w*\b|\bmlot\w* wyburzeniow\w*\b|\bmlot\w* udarow\w*\b|\bszlifierk\w* katow\w*\b|\bbruzdownic\w*\b"),
+    ("Agregaty i generatory", r"\bagregat\w* pradotworcz\w*\b|\bagregat\w* inwertorow\w*\b|\bagregat\w* spawalnicz\w*\b|\bgenerator\w* pradotworcz\w*\b|\bgenerator\* spalinow\w*\b"),
+    ("Pompy, sprezarki i myjki", r"\bmotopomp\w*\b|\bpomp\w* zatapialn\w*\b|\bpomp\w* do wody\b|\bpomp\w* spalinow\w*\b|\bpomp\w* glebinow\w*\b|\bsprezark\w*\b|\bkompresor\w*\b|\bmyjk\w* cisnieniow\w*\b"),
+)
