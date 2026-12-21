@@ -4,11 +4,13 @@ import html
 import time
 import math
 import requests
+
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+
 # ============================================================
-# LUZIK PRZETARGI AI 2.11
+# LUZIK PRZETARGI AI 2.12
 # Obszar: 100 km w linii prostej od Pruszcza Gdanskiego
 # ============================================================
 
@@ -27,37 +29,47 @@ CENTER_LON = 18.6362
 RADIUS_KM = 100
 
 TIMEZONE = ZoneInfo("Europe/Warsaw")
-USER_AGENT = "LuzikPrzetargiAI/2.11 (public procurement monitoring)"
-GEOCODER_USER_AGENT = "LuzikPrzetargiAI/2.11 (OpenStreetMap Nominatim geocoding)"
+
+USER_AGENT = "LuzikPrzetargiAI/2.12"
+GEOCODER_USER_AGENT = "LuzikPrzetargiAI/2.12 (public procurement monitoring)"
 
 REQUEST_GAP_SECONDS = 2.1
 REQUEST_TIMEOUT = 45
+
 GEOCODING_GAP_SECONDS = 1.1
 GEOCODING_TIMEOUT = 20
+
 LAST_GEOCODE_CALL = 0.0
 
-# Wojewodztwa, z ktorych miejscowosci moga znalezc sie w promieniu.
-# Kazda miejscowosc przechodzi dodatkowo dokladna kontrole odleglosci.
 PAGE_SIZE = (
     500
     if datetime.now(TIMEZONE).date() < datetime(2027, 1, 11).date()
     else 100
 )
 
-CONTEXT_DISTANCE = 350
+# Maksymalna odleglosc pomiedzy nazwa sprzetu
+# a lokalnym kontekstem zakupu lub serwisu.
+CONTEXT_DISTANCE = 220
 
 
 # ============================================================
-# NORMALIZACJA
+# NORMALIZACJA TEKSTU
 # ============================================================
 
 def normalize(value):
     value = html.unescape(str(value or ""))
+
     value = value.replace("ł", "l").replace("Ł", "l").lower()
 
     replacements = {
-        "ą": "a", "ć": "c", "ę": "e", "ń": "n",
-        "ó": "o", "ś": "s", "ź": "z", "ż": "z",
+        "ą": "a",
+        "ć": "c",
+        "ę": "e",
+        "ń": "n",
+        "ó": "o",
+        "ś": "s",
+        "ź": "z",
+        "ż": "z",
     }
 
     for old, new in replacements.items():
@@ -78,14 +90,16 @@ def normalize(value):
     )
 
     value = re.sub(
-        r"</?(?:p|div|tr|td|th|li|br|h[1-6]|section|article|table)\b[^>]*>",
+        r"</?(?:p|div|tr|td|th|li|br|h[1-6]|section|article|table|ul|ol)\b[^>]*>",
         "\n",
         value,
         flags=re.I,
     )
 
     value = re.sub(r"<[^>]+>", " ", value)
-    value = re.sub(r"[^a-z0-9\n]+", " ", value)
+
+    # Zachowujemy podzial na linie.
+    value = re.sub(r"[^\w\n]+", " ", value, flags=re.UNICODE)
 
     lines = [
         re.sub(r"\s+", " ", line).strip()
@@ -102,63 +116,109 @@ def normalize(value):
 CATEGORIES = (
     (
         "Roboty koszace Husqvarna Automower",
-        r"\bautomower\b|\brobot(?:y|a|ow|em|om|ach)? kosz\w*|\brobot(?:y|a|ow|em|om|ach)? do koszenia\b",
+        r"\bautomower\b|"
+        r"\brobot(?:y|a|ow|em|om|ach)? kosz\w*|"
+        r"\brobot(?:y|a|ow|em|om|ach)? do koszenia\b",
     ),
+
     (
         "Kosiarki",
-        r"\bkosiark\w*\b|\bkosiarek\b",
+        r"\bkosiark\w*\b",
     ),
+
     (
         "Kosy i podkaszarki",
-        r"\bkos(?:a|y|e|om|ami) spalinow\w*\b|\bpodkaszark\w*\b|\bwykaszark\w*\b",
+        r"\bkos(?:a|y|e|om|ami) spalinow\w*\b|"
+        r"\bpodkaszark\w*\b|"
+        r"\bwykaszark\w*\b",
     ),
+
     (
         "Pilarki lancuchowe",
-        r"\bpilark\w*\b|\bpilarek\b|\bpil(?:a|y) lancuchow\w*\b|\bpil(?:a|y) do drewna\b",
+        r"\bpilark\w*\b|"
+        r"\bpil(?:a|y) lancuchow\w*\b|"
+        r"\bpil(?:a|y) do drewna\b",
     ),
+
     (
         "Dmuchawy i odkurzacze do lisci",
-        r"\bdmuchaw\w*\b|\bodkurzacz\w* do lisci\b|\bodkurzacz\w* ogrodow\w*\b",
+        r"\bdmuchaw\w*\b|"
+        r"\bodkurzacz\w* do lisci\b|"
+        r"\bodkurzacz\w* ogrodow\w*\b",
     ),
+
     (
         "Odsniezarki",
-        r"\bodsniezark(?:a|i|e|ach|ami|om)\b|\bodsniezarek\b",
+        r"\bodsniezark\w*\b",
     ),
+
     (
         "Ridery ogrodowe",
-        r"\brider\w* ogrodow\w*\b|\brider\w* koszac\w*\b",
+        r"\brider\w* ogrodow\w*\b|"
+        r"\brider\w* koszac\w*\b",
     ),
+
     (
         "Traktory ogrodowe",
-        r"\btraktor\w* ogrodow\w*\b|\btraktork\w* ogrodow\w*\b",
+        r"\btraktor\w* ogrodow\w*\b|"
+        r"\btraktork\w* ogrodow\w*\b",
     ),
+
     (
         "Wertykulatory, aeratory i glebogryzarki",
-        r"\bwertykulator\w*\b|\baerator\w*\b|\bglebogryzark\w*\b",
+        r"\bwertykulator\w*\b|"
+        r"\baerator\w*\b|"
+        r"\bglebogryzark\w*\b",
     ),
+
     (
         "Nozyce i rozdrabniacze",
-        r"\bnozyc\w* do zywoplot\w*\b|\brozdrabniacz\w* do gal\w*\b|\brozdrabniacz\w* gal\w*\b|\brebak\w*\b",
+        r"\bnozyc\w* do zywoplot\w*\b|"
+        r"\brozdrabniacz\w* do gal\w*\b|"
+        r"\brozdrabniacz\w* gal\w*\b|"
+        r"\brebak\w*\b",
     ),
+
     (
         "Zageszczarki i ubijaki",
-        r"\bzageszczark\w*\b|\bubijak\w* stopow\w*\b|\bplyt\w* wibracyjn\w*\b",
+        r"\bzageszczark\w*\b|"
+        r"\bubijak\w* stopow\w*\b|"
+        r"\bplyt\w* wibracyjn\w*\b",
     ),
+
     (
         "Przecinarki do betonu i asfaltu",
         r"\bprzecinark\w*\b",
     ),
+
     (
         "Wiertnice i narzedzia budowlane",
-        r"\bwiertnic\w*\b|\bmlot\w* wyburzeniow\w*\b|\bmlot\w* udarow\w*\b|\bszlifierk\w* katow\w*\b|\bbruzdownic\w*\b",
+        r"\bwiertnic\w*\b|"
+        r"\bmlot\w* wyburzeniow\w*\b|"
+        r"\bmlot\w* udarow\w*\b|"
+        r"\bszlifierk\w* katow\w*\b|"
+        r"\bbruzdownic\w*\b",
     ),
+
     (
         "Agregaty i generatory",
-        r"\bagregat\w* pradotworcz\w*\b|\bagregat\w* inwertorow\w*\b|\bagregat\w* spawalnicz\w*\b|\bgenerator\w* pradotworcz\w*\b|\bgenerator\w* spalinow\w*\b",
+        r"\bagregat\w* pradotworcz\w*\b|"
+        r"\bagregat\w* inwertorow\w*\b|"
+        r"\bagregat\w* spawalnicz\w*\b|"
+        r"\bgenerator\w* pradotworcz\w*\b|"
+        r"\bgenerator\w* spalinow\w*\b",
     ),
+
     (
         "Pompy, sprezarki i myjki",
-        r"\bmotopomp\w*\b|\bpomp\w* zatapialn\w*\b|\bpomp\w* do wody\b|\bpomp\w* spalinow\w*\b|\bpomp\w* glebinow\w*\b|\bsprezark\w*\b|\bkompresor\w*\b|\bmyj\w* cisnieniow\w*\b",
+        r"\bmotopomp\w*\b|"
+        r"\bpomp\w* zatapialn\w*\b|"
+        r"\bpomp\w* do wody\b|"
+        r"\bpomp\w* spalinow\w*\b|"
+        r"\bpomp\w* glebinow\w*\b|"
+        r"\bsprezark\w*\b|"
+        r"\bkompresor\w*\b|"
+        r"\bmyj\w* cisnieniow\w*\b",
     ),
 )
 
@@ -169,24 +229,63 @@ COMPILED_CATEGORIES = tuple(
 
 
 # ============================================================
-# KONTEKST ZAKUPU, SERWISU I WYKLUCZENIA
+# KONTEKST ZAKUPU I SERWISU
 # ============================================================
 
 PURCHASE_CONTEXT = re.compile(
-    r"\b(dostaw\w*|zakup\w*|sprzedaz\w*|nabyci\w*|kupn\w*|wyposazeni\w*|"
-    r"napraw\w*|serwis\w*|przeglad\w*|konserwac\w*|wymian\w*|"
-    r"czesci zamienn\w*|czesci eksploatacyjn\w*|material\w* eksploatacyjn\w*)\b"
+    r"\b("
+    r"dostaw\w*|"
+    r"zakup\w*|"
+    r"sprzedaz\w*|"
+    r"nabyci\w*|"
+    r"kupn\w*|"
+    r"wyposazeni\w*|"
+    r"napraw\w*|"
+    r"serwis\w*|"
+    r"przeglad\w*|"
+    r"konserwac\w*|"
+    r"wymian\w*|"
+    r"czesci zamienn\w*|"
+    r"czesci eksploatacyjn\w*|"
+    r"material\w* eksploatacyjn\w*|"
+    r"przedmiotem zamowienia|"
+    r"obejmuje dostaw\w*|"
+    r"obejmuje zakup\w*"
+    r")\b"
 )
 
 RENTAL_CONTEXT = re.compile(
     r"\b(wynajem|wynajm\w*|wypozycz\w*|dzierzaw\w*|najem\w*)\b"
 )
 
+# To sa przedmioty obce dla naszej oferty.
+# Nie odrzucamy jednak ogloszenia tylko dlatego,
+# ze jedno z tych slow wystepuje w tytule.
 IRRELEVANT_TITLE = re.compile(
-    r"\b(paliw\w*|olej opalow\w*|zywnosc\w*|zywieni\w*|posilk\w*|catering\w*|"
-    r"sprzatan\w*|fotowoltaik\w*|energia elektr\w*|gaz ziemn\w*|ubezpieczen\w*|"
-    r"oprogramowan\w*|licencj\w*|armatur\w*|rur\w*|zawor\w*|kanalizac\w*|"
-    r"wodociag\w*|wirowk\w*|dekantacyj\w*|przeciwpozarow\w*|system\w* pozarow\w*)\b"
+    r"\b("
+    r"paliw\w*|"
+    r"olej opalow\w*|"
+    r"zywnosc\w*|"
+    r"zywieni\w*|"
+    r"posilk\w*|"
+    r"catering\w*|"
+    r"sprzatan\w*|"
+    r"fotowoltaik\w*|"
+    r"energia elektr\w*|"
+    r"gaz ziemn\w*|"
+    r"ubezpieczen\w*|"
+    r"oprogramowan\w*|"
+    r"licencj\w*|"
+    r"armatur\w*|"
+    r"rur\w*|"
+    r"zawor\w*|"
+    r"kanalizac\w*|"
+    r"wodociag\w*|"
+    r"wirowk\w*|"
+    r"dekantacyj\w*|"
+    r"przeciwpozarow\w*|"
+    r"system\w* pozarow\w*"
+    r")\b"
 )
 
 PRIORITY_BUYERS = re.compile(
@@ -194,11 +293,31 @@ PRIORITY_BUYERS = re.compile(
 )
 
 PUBLIC_BUYERS = re.compile(
-    r"\b(gmin\w*|miast\w*|urzad\w*|starost\w*|powiat\w*|szkol\w*|"
-    r"przedszkol\w*|bibliotek\w*|szpital\w*|osrodek\w*|centrum\w*|"
-    r"dom kultury|zarzad\w* drog\w*|zaklad\w* komunaln\w*|"
-    r"wodociag\w*|jednostk\w* budzetow\w*|wojewodztw\w*)\b"
+    r"\b("
+    r"gmin\w*|"
+    r"miast\w*|"
+    r"urzad\w*|"
+    r"starost\w*|"
+    r"powiat\w*|"
+    r"szkol\w*|"
+    r"przedszkol\w*|"
+    r"bibliotek\w*|"
+    r"szpital\w*|"
+    r"osrodek\w*|"
+    r"centrum\w*|"
+    r"dom kultury|"
+    r"zarzad\w* drog\w*|"
+    r"zaklad\w* komunaln\w*|"
+    r"wodociag\w*|"
+    r"jednostk\w* budzetow\w*|"
+    r"wojewodztw\w*"
+    r")\b"
 )
+
+
+# ============================================================
+# POLA TEKSTOWE BZP
+# ============================================================
 
 TEXT_FIELD_HINTS = (
     "htmlbody",
@@ -214,21 +333,14 @@ TEXT_FIELD_HINTS = (
     "scope",
     "itemdescription",
     "proceduredescription",
+    "contractdescription",
+    "procurementdescription",
+    "technicaldescription",
+    "attachments",
+    "attachment",
+    "partdescription",
+    "lotdescription",
 )
-
-
-# ============================================================
-# TEKST OGLOSZENIA I DOPASOWANIE SPRZETU
-# ============================================================
-
-def find_category_matches(text):
-    normalized = normalize(text)
-
-    return [
-        name
-        for name, pattern in COMPILED_CATEGORIES
-        if pattern.search(normalized)
-    ]
 
 
 def collect_text_fields(value, parent_key=""):
@@ -254,7 +366,10 @@ def collect_text_fields(value, parent_key=""):
             elif isinstance(child, str):
                 if (
                     hinted
-                    or any(hint in parent_key for hint in TEXT_FIELD_HINTS)
+                    or any(
+                        hint in parent_key
+                        for hint in TEXT_FIELD_HINTS
+                    )
                 ):
                     if child.strip():
                         collected.append(child)
@@ -271,35 +386,75 @@ def collect_text_fields(value, parent_key=""):
 def get_notice_body(notice):
     parts = []
 
-    for key in (
+    direct_fields = (
         "htmlBody",
         "description",
         "additionalInformation",
         "orderDescription",
         "noticeDescription",
-    ):
+        "objectDescription",
+        "noticeBody",
+        "noticeContent",
+        "contractDescription",
+    )
+
+    for key in direct_fields:
         value = notice.get(key)
 
         if isinstance(value, str) and value.strip():
             parts.append(value)
 
-    direct_values = set(parts)
-    direct_values.add(str(notice.get("orderObject", "") or ""))
+    if notice.get("orderObject"):
+        parts.append(str(notice.get("orderObject")))
 
     for extra in collect_text_fields(notice):
-        if extra.strip() and extra not in direct_values:
+        if extra.strip():
             parts.append(extra)
-            direct_values.add(extra)
 
     return "\n".join(
         dict.fromkeys(part for part in parts if part)
     )
 
 
+def get_text_field_diagnostics(notice):
+    result = []
+
+    for key, value in notice.items():
+        if isinstance(value, str) and value.strip():
+            key_norm = normalize(key).replace(" ", "")
+
+            if any(
+                hint in key_norm
+                for hint in TEXT_FIELD_HINTS
+            ):
+                result.append(
+                    (key, len(value))
+                )
+
+    return result
+
+
+# ============================================================
+# WYKRYWANIE KATEGORII
+# ============================================================
+
+def find_category_matches(text):
+    normalized = normalize(text)
+
+    return [
+        name
+        for name, pattern in COMPILED_CATEGORIES
+        if pattern.search(normalized)
+    ]
+
+
 def find_contextual_body_matches(body):
     """
-    Wzmianka o sprzecie musi miec lokalny kontekst zakupu lub serwisu.
-    Nie laczymy fragmentow oddalonych o tysiace znakow.
+    Nazwa sprzetu musi wystapic blisko kontekstu zakupu,
+    dostawy, naprawy lub serwisu.
+
+    Analizujemy osobne linie, aby nie laczyc przypadkowych
+    wzmianek z roznych czesci dokumentacji.
     """
 
     normalized = normalize(body)
@@ -307,39 +462,64 @@ def find_contextual_body_matches(body):
     if not normalized:
         return []
 
-    context_positions = [
-        match.start()
-        for match in PURCHASE_CONTEXT.finditer(normalized)
-    ]
-
-    if not context_positions:
-        return []
-
     found = []
 
+    lines = [
+        line.strip()
+        for line in normalized.splitlines()
+        if line.strip()
+    ]
+
+    # Jesli dokument nie zawiera podzialu na linie,
+    # analizujemy caly tekst.
+    if not lines:
+        lines = [normalized]
+
     for name, pattern in COMPILED_CATEGORIES:
-        occurrences = list(pattern.finditer(normalized))
+        category_found = False
 
-        for occurrence in occurrences:
-            start = max(
-                0,
-                occurrence.start() - CONTEXT_DISTANCE,
-            )
+        for line in lines:
+            occurrences = list(pattern.finditer(line))
 
-            end = min(
-                len(normalized),
-                occurrence.end() + CONTEXT_DISTANCE,
-            )
+            if not occurrences:
+                continue
 
-            if any(
-                start <= position <= end
-                for position in context_positions
-            ):
-                found.append(name)
+            context_positions = [
+                match.start()
+                for match in PURCHASE_CONTEXT.finditer(line)
+            ]
+
+            if not context_positions:
+                continue
+
+            for occurrence in occurrences:
+                start = max(
+                    0,
+                    occurrence.start() - CONTEXT_DISTANCE,
+                )
+
+                end = min(
+                    len(line),
+                    occurrence.end() + CONTEXT_DISTANCE,
+                )
+
+                if any(
+                    start <= position <= end
+                    for position in context_positions
+                ):
+                    found.append(name)
+                    category_found = True
+                    break
+
+            if category_found:
                 break
 
-    return found
+    return list(dict.fromkeys(found))
 
+
+# ============================================================
+# WYNAJEM
+# ============================================================
 
 def is_rental_notice(title, body=""):
     normalized_title = normalize(title)
@@ -348,6 +528,11 @@ def is_rental_notice(title, body=""):
     if RENTAL_CONTEXT.search(normalized_title):
         return True
 
+    # Nie wykluczamy automatycznie ogloszenia,
+    # w ktorym wynajem jest tylko jedna z wielu pozycji.
+    #
+    # Wykluczamy, gdy dokument dotyczy wynajmu,
+    # a nie zawiera kontekstu zakupu lub serwisu.
     if (
         RENTAL_CONTEXT.search(normalized_body)
         and not PURCHASE_CONTEXT.search(normalized_body)
@@ -356,6 +541,10 @@ def is_rental_notice(title, body=""):
 
     return False
 
+
+# ============================================================
+# OCENA OGLOSZENIA
+# ============================================================
 
 def score_notice(notice):
     title = notice.get("orderObject", "") or ""
@@ -367,9 +556,13 @@ def score_notice(notice):
     if is_rental_notice(title, body):
         return 0, [], "wykluczono: wynajem"
 
-    if IRRELEVANT_TITLE.search(normalize(title)):
-        return 0, [], "wykluczono: obcy przedmiot zamowienia"
+    irrelevant_title = bool(
+        IRRELEVANT_TITLE.search(normalize(title))
+    )
 
+    # Dopasowanie w tytule ma pierwszenstwo.
+    # Nie odrzucamy go tylko dlatego, ze tytul zawiera
+    # rowniez slowo paliwo, energia, zywnosc itd.
     if title_matches:
         matches = list(
             dict.fromkeys(title_matches + body_matches)
@@ -378,6 +571,15 @@ def score_notice(notice):
         score = 7 + min(2, len(title_matches) - 1)
 
     else:
+        # Jesli tytul dotyczy obcego przedmiotu,
+        # wymagamy wyraznego dopasowania w tresci.
+        if irrelevant_title and not body_matches:
+            return (
+                0,
+                [],
+                "wykluczono: obcy przedmiot zamowienia",
+            )
+
         if not body_matches:
             return (
                 0,
@@ -413,7 +615,7 @@ def score_notice(notice):
 
 
 # ============================================================
-# GEOLOKALIZACJA ZAMAWIAJACYCH
+# GEOLOKALIZACJA
 # ============================================================
 
 def get_province_value(notice):
@@ -445,6 +647,7 @@ def haversine_km(lat1, lon1, lat2, lon2):
 
     phi1 = math.radians(lat1)
     phi2 = math.radians(lat2)
+
     delta_phi = math.radians(lat2 - lat1)
     delta_lambda = math.radians(lon2 - lon1)
 
@@ -496,8 +699,9 @@ def geocode_city(session, city, province, cache):
 
     for query in queries:
         try:
-            # Nominatim: nie wiecej niz jedno zapytanie na sekunde.
-            elapsed = time.monotonic() - LAST_GEOCODE_CALL
+            elapsed = (
+                time.monotonic() - LAST_GEOCODE_CALL
+            )
 
             if elapsed < GEOCODING_GAP_SECONDS:
                 time.sleep(
@@ -521,6 +725,7 @@ def geocode_city(session, city, province, cache):
             )
 
             response.raise_for_status()
+
             results = response.json()
 
             if results:
@@ -544,16 +749,11 @@ def geocode_city(session, city, province, cache):
             )
 
     cache[cache_key] = None
+
     return None
 
 
 def filter_by_radius(notices):
-    """
-    Najpierw ogranicza geokodowanie do wojewodztw sasiednich.
-    Nastepnie sprawdza dokladna odleglosc miasta od Pruszcza.
-    Nie ogranicza rodzaju zamawiajacego.
-    """
-
     candidates = []
     skipped_province = 0
 
@@ -740,7 +940,10 @@ def fetch_notices():
 
         except Exception as exc:
             errors.append(f"{day}: {exc}")
-            print(f"  BLAD {day}: {exc}")
+
+            print(
+                f"  BLAD {day}: {exc}"
+            )
 
         if index < len(days) - 1:
             time.sleep(REQUEST_GAP_SECONDS)
@@ -878,7 +1081,7 @@ def build_message(notice, score, categories):
 
 
 # ============================================================
-# TESTY FILTRA I GEOLOKALIZACJI
+# TESTY FILTRA
 # ============================================================
 
 def run_filter_tests():
@@ -928,7 +1131,7 @@ def run_filter_tests():
         (
             "Dostawa paliw",
             "Dostawa kosiarek spalinowych dla jednostki.",
-            False,
+            True,
         ),
 
         (
@@ -967,11 +1170,29 @@ def run_filter_tests():
             "",
             True,
         ),
+
+        (
+            "Dostawa paliwa i kosiarek spalinowych",
+            "",
+            True,
+        ),
+
+        (
+            "Dostawa paliwa",
+            "Przedmiot zamowienia obejmuje dostawe kosiarek spalinowych.",
+            True,
+        ),
+
+        (
+            "Dostawa paliwa",
+            "Wymagania dla wykonawcy: posiadanie pilarek lancuchowych.",
+            False,
+        ),
     )
 
     failures = []
 
-    print("\n===== TESTY FILTRA 2.11 =====")
+    print("\n===== TESTY FILTRA 2.12 =====")
 
     for title, body, expected in tests:
         notice = {
@@ -981,9 +1202,14 @@ def run_filter_tests():
         }
 
         score, categories, reason = score_notice(notice)
+
         actual = score > 0
 
-        status = "OK" if actual == expected else "BLAD"
+        status = (
+            "OK"
+            if actual == expected
+            else "BLAD"
+        )
 
         print(
             f"{status} | {title} | "
@@ -1031,7 +1257,7 @@ def run_filter_tests():
 
 
 # ============================================================
-# DIAGNOSTYKA
+# DIAGNOSTYKA OGLOSZEN
 # ============================================================
 
 def print_diagnostics(regional):
@@ -1085,6 +1311,26 @@ def print_diagnostics(regional):
             )
         )
 
+        fields = get_text_field_diagnostics(notice)
+
+        if fields:
+            print("   Pola tekstowe BZP:")
+
+            for field_name, length in fields:
+                print(
+                    f"      {field_name}: {length} znakow"
+                )
+        else:
+            print(
+                "   Pola tekstowe BZP: "
+                "brak dodatkowych rozpoznanych pol"
+            )
+
+        print(
+            f"   Dlugosc analizowanej tresci: "
+            f"{len(body)} znakow"
+        )
+
         print(
             f"   Decyzja filtra: {reason}; "
             f"kategorie: {', '.join(categories) or '-'}; "
@@ -1099,11 +1345,12 @@ def print_diagnostics(regional):
 def main():
     run_filter_tests()
 
-    print("\n===== LUZIK PRZETARGI AI 2.11 =====")
+    print("\n===== LUZIK PRZETARGI AI 2.12 =====")
 
     print(
-        f"Centrum: Pruszcz Gdanski | Promien: {RADIUS_KM} km "
-        f"| wspolrzedne: {CENTER_LAT}, {CENTER_LON}"
+        f"Centrum: Pruszcz Gdanski | "
+        f"Promien: {RADIUS_KM} km | "
+        f"wspolrzedne: {CENTER_LAT}, {CENTER_LON}"
     )
 
     notices, date_from, date_to, metadata = fetch_notices()
@@ -1195,7 +1442,7 @@ def main():
         )
 
     header = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.11</b>\n"
+        "🤖 <b>LUZIK PRZETARGI AI 2.12</b>\n"
         f"🕒 Raport: "
         f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n"
         f"📍 Obszar: promien {RADIUS_KM} km od Pruszcza Gdanskiego\n\n"
@@ -1232,7 +1479,7 @@ def main():
                 messages.append(current)
 
                 current = (
-                    "🤖 <b>LUZIK PRZETARGI AI 2.11 "
+                    "🤖 <b>LUZIK PRZETARGI AI 2.12 "
                     "– ciag dalszy</b>\n\n"
                 )
 
