@@ -1,22 +1,3 @@
-import os
-import re
-import html
-import requests
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
-
-# ============================================================
-# LUZIK PRZETARGI AI 2.6-DIAGNOSTYKA
-# Filtr dostaw, zakupów i serwisu sprzętu ogrodowego/budowlanego
-# ============================================================
-
-API_URL = "https://ezamowienia.gov.pl/mo-board/api/v1/notice"
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-PAGE_SIZE = 500
-DAYS_BACK = 7
-MAX_RESULTS = 10
-TELEGRAM_LIMIT = 3500
 REGION_CODES = {"PL22", "PL04"}  # pomorskie, kujawsko-pomorskie
 TIMEZONE = ZoneInfo("Europe/Warsaw")
 
@@ -48,3 +29,32 @@ CATEGORIES = {
     ],
     "Kosiarki": [
         r"\bkosiark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+        r"\bkosi(?:arka|arki|arek|arke|arke|arkach|arkami|arkom)\b",
+    ],
+    "Kosy i podkaszarki": [
+        r"\bkos(?:a|y|e|ę|ą|om|ami)? spalinow\w*\b",
+        r"\bpodkaszark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+        r"\bpodkas(?:zarka|zarki|zarek|zarke|zarkach|zarkami)\b",
+        r"\bwykaszark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+    ],
+    "Pilarki łańcuchowe": [
+        r"\bpilark(?:a|i|e|ę|ą|ach|ami|om|arek)\b",
+        r"\bpilar(?:ka|ki|ek|ke|kach|kami|kom)\b",
+        r"\bpil(?:a|y)r(?:ka|ki|ek)\b",
+        r"\bpil(?:a|y) lancuchow\w*\b",
+        r"\bpil(?:a|y) do drewna\b",
+    ],
+    "Dmuchawy i odkurzacze do liści": [
+        r"\bdmuchaw(?:a|y|e|ę|ą|ach|ami|om)\b",
+        r"\bodkurzacz(?:e|y|a|em|ami|ach)? do lisci\b",
+        r"\bodkurzacz(?:e|y|a|em|ami|ach)? ogrodow\w*\b",
+    ],
+    "Odśnieżarki": [
+        r"\bodsniezark(?:a|i|e|ę|ą|ach|ami|om)\b",
+        r"\bodsn(?:iezarka|iezarki|iezarek)\b",
+    ],
+    "Ridery ogrodowe": [
+        r"\brider(?:y|a|em|ze|ow|ami)? ogrodow\w*\b",
+        r"\brider(?:y|a|em|ze|ow|ami)? koszac\w*\b",
+    ],
+    "Traktory ogrodowe": [
