@@ -5,12 +5,14 @@ import time
 import math
 import requests
 
+from urllib.parse import quote
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
 # ============================================================
-# LUZIK PRZETARGI AI 2.13.1
+# LUZIK PRZETARGI AI 2.14
+# Bezposrednie linki do ogloszen BZP w Telegramie
 # Promien: 100 km od Pruszcza Gdanskiego
 # ============================================================
 
@@ -30,9 +32,9 @@ RADIUS_KM = 100
 
 TIMEZONE = ZoneInfo("Europe/Warsaw")
 
-USER_AGENT = "LuzikPrzetargiAI/2.13.1"
+USER_AGENT = "LuzikPrzetargiAI/2.14"
 GEOCODER_USER_AGENT = (
-    "LuzikPrzetargiAI/2.13.1 "
+    "LuzikPrzetargiAI/2.14 "
     "(public procurement monitoring)"
 )
 
@@ -300,7 +302,6 @@ PUBLIC_BUYERS = re.compile(
 
 # ============================================================
 # POLA TEKSTOWE BZP
-# orderObject jest tytulem, nie trescia dokumentu.
 # ============================================================
 
 TEXT_FIELD_HINTS = (
@@ -386,9 +387,6 @@ def get_notice_body(notice):
         if isinstance(value, str) and value.strip():
             parts.append(value)
 
-    # Nie dolaczamy orderObject.
-    # Tytul jest oceniany osobno.
-
     parts.extend(collect_text_fields(notice))
 
     return "\n".join(
@@ -429,12 +427,6 @@ def find_category_matches(text):
 
 
 def find_contextual_body_matches(body):
-    """
-    Wykrywa sprzet blisko kontekstu zakupu lub serwisu,
-    rowniez wtedy, gdy tekst znajduje sie w sasiednich
-    liniach albo komorkach tabeli.
-    """
-
     normalized = flatten_text(body)
 
     if not normalized:
@@ -570,6 +562,42 @@ def score_notice(notice):
         score += 2
 
     return score, matches, reason
+
+
+# ============================================================
+# LINKI DO OGLOSZEN BZP
+# ============================================================
+
+def get_notice_url(notice):
+    """
+    Tworzy bezposredni link do szczegolow ogloszenia BZP.
+    Podstawą linku jest numer ogloszenia, np.
+    2026/BZP 00462175/01.
+    """
+
+    notice_number = str(
+        notice.get("noticeNumber", "") or ""
+    ).strip()
+
+    if not notice_number:
+        notice_number = str(
+            notice.get("bzpNumber", "") or ""
+        ).strip()
+
+    if notice_number:
+        encoded_number = quote(
+            notice_number,
+            safe="",
+        )
+
+        return (
+            "https://ezamowienia.gov.pl/"
+            "mo-client-board/bzp/notice-details/"
+            + encoded_number
+        )
+
+    # Brak numeru ogloszenia - bezpieczny fallback.
+    return "https://ezamowienia.gov.pl/"
 
 
 # ============================================================
@@ -981,6 +1009,10 @@ def send_telegram(message):
         )
 
 
+# ============================================================
+# WIADOMOSC Z LINKIEM DO OGLOSZENIA
+# ============================================================
+
 def build_message(notice, score, categories):
     title = telegram_escape(
         notice.get("orderObject", "Brak tytulu")
@@ -1032,15 +1064,31 @@ def build_message(notice, score, categories):
         else ""
     )
 
+    notice_url = get_notice_url(notice)
+
+    if notice_url != "https://ezamowienia.gov.pl/":
+        direct_link = (
+            f'\n\n🔗 <a href="{notice_url}">'
+            f'OTWORZ OGLOSZENIE BZP</a>'
+        )
+    else:
+        direct_link = (
+            "\n\n🔗 Nie znaleziono numeru ogloszenia "
+            "- wyszukaj numer w BZP."
+        )
+
     return (
         f"🎯 <b>{title}</b>\n"
         f"📄 Numer: {number}\n"
         f"🏢 Zamawiajacy: {buyer}\n"
-        f"📍 Lokalizacja: {city} {province}{distance_line}\n"
+        f"📍 Lokalizacja: {city} {province}"
+        f"{distance_line}\n"
         f"📅 Publikacja: {published}\n"
         f"⏳ Termin skladania ofert: {deadline}\n"
         f"🧰 Kategoria: {category_text}\n"
-        f"⭐ Wynik dopasowania: {score}{link_line}\n"
+        f"⭐ Wynik dopasowania: {score}"
+        f"{link_line}"
+        f"{direct_link}\n"
     )
 
 
@@ -1049,7 +1097,7 @@ def send_report_messages(header, selected):
     current = header
 
     continuation_header = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.13.1 "
+        "🤖 <b>LUZIK PRZETARGI AI 2.14 "
         "– ciag dalszy</b>\n\n"
     )
 
@@ -1207,7 +1255,7 @@ def run_filter_tests():
 
     failures = []
 
-    print("\n===== TESTY FILTRA 2.13.1 =====")
+    print("\n===== TESTY FILTRA 2.14 =====")
 
     for title, body, expected in tests:
         notice = {
@@ -1219,11 +1267,7 @@ def run_filter_tests():
         score, categories, reason = score_notice(notice)
         actual = score > 0
 
-        status = (
-            "OK"
-            if actual == expected
-            else "BLAD"
-        )
+        status = "OK" if actual == expected else "BLAD"
 
         print(
             f"{status} | {title} | "
@@ -1245,11 +1289,7 @@ def run_filter_tests():
         score, categories, reason = score_notice(notice)
         actual = score > 0
 
-        status = (
-            "OK"
-            if actual == expected
-            else "BLAD"
-        )
+        status = "OK" if actual == expected else "BLAD"
 
         print(
             f"{status} | {title} | "
@@ -1296,10 +1336,49 @@ def run_filter_tests():
                 f"Test odleglosci: {coords}"
             )
 
+    # Test bezposredniego linku BZP
+    print("\n===== TESTY LINKOW BZP =====")
+
+    link_tests = (
+        (
+            "2026/BZP 00462175/01",
+            "https://ezamowienia.gov.pl/"
+            "mo-client-board/bzp/notice-details/"
+            "2026%2FBZP%2000462175%2F01",
+        ),
+        (
+            "2026/BZP 00604303/01",
+            "https://ezamowienia.gov.pl/"
+            "mo-client-board/bzp/notice-details/"
+            "2026%2FBZP%2000604303%2F01",
+        ),
+    )
+
+    for number, expected_url in link_tests:
+        actual_url = get_notice_url({
+            "noticeNumber": number
+        })
+
+        status = (
+            "OK"
+            if actual_url == expected_url
+            else "BLAD"
+        )
+
+        print(
+            f"{status} | {number} | {actual_url}"
+        )
+
+        if actual_url != expected_url:
+            failures.append(
+                "Test linku BZP: " + number
+            )
+
     total_tests = (
         len(tests)
         + len(cross_line_tests)
         + len(distance_tests)
+        + len(link_tests)
     )
 
     if failures:
@@ -1401,6 +1480,10 @@ def print_diagnostics(regional):
         )
 
         print(
+            f"   Link BZP: {get_notice_url(notice)}"
+        )
+
+        print(
             f"   Decyzja filtra: {reason}; "
             f"kategorie: {', '.join(categories) or '-'}; "
             f"wynik: {score}"
@@ -1414,7 +1497,7 @@ def print_diagnostics(regional):
 def main():
     run_filter_tests()
 
-    print("\n===== LUZIK PRZETARGI AI 2.13.1 =====")
+    print("\n===== LUZIK PRZETARGI AI 2.14 =====")
 
     print(
         f"Centrum: Pruszcz Gdanski | "
@@ -1513,7 +1596,7 @@ def main():
         )
 
     header = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.13.1</b>\n"
+        "🤖 <b>LUZIK PRZETARGI AI 2.14</b>\n"
         f"🕒 Raport: "
         f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n"
         f"📍 Obszar: promien {RADIUS_KM} km "
