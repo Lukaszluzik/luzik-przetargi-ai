@@ -1,7 +1,12 @@
+
 import os
 import re
 import html
+import json
+import unicodedata
 import requests
+
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 # ==========================================
@@ -17,102 +22,152 @@ PAGE_SIZE = 100
 DAYS_BACK = 7
 MAX_TELEGRAM_MESSAGES = 10
 
-# Województwa
+STATE_FILE = Path("sent_notices.json")
+STATE_DAYS = 30
+
 TARGET_PROVINCES = {
     "PL63",  # pomorskie
     "PL61",  # kujawsko-pomorskie
 }
 
-# Miejscowości i obszary docelowe
-REGION_WORDS = [
-    "pomorskie",
-    "kujawsko-pomorskie",
-    "gdańsk",
-    "gdansk",
-    "gdynia",
-    "sopot",
-    "pruszcz gdański",
-    "pruszcz gdanski",
-    "tczew",
-    "malbork",
-    "starogard gdański",
-    "starogard gdanski",
-    "wejherowo",
-    "rumia",
-    "reda",
-    "kartuzy",
-    "kościerzyna",
-    "kosci erzyna",
-    "chojnice",
-    "kwidzyn",
-    "puck",
-    "lębork",
-    "lebork",
-    "bydgoszcz",
-    "toruń",
-    "torun",
-    "włocławek",
-    "wloclawek",
-    "grudziądz",
-    "grudziadz",
-    "inowrocław",
-    "inowroclaw",
-    "świecie",
-    "swiecie",
-    "chełmno",
-    "chel m",
-    "nakło nad notecią",
-    "naklo nad notecia",
+# Miejscowości – używane jako uzupełnienie
+# danych o województwie zamawiającego.
+
+TARGET_CITIES = [
+    "gdansk", "gdynia", "sopot",
+    "pruszcz gdanski", "tczew", "malbork",
+    "starogard gdanski", "wejherowo",
+    "rumia", "reda", "kartuzy",
+    "koscierzyna", "chojnice", "kwidzyn",
+    "puck", "lebork", "slupsk", "bytow",
+    "bydgoszcz", "torun", "wloclawek",
+    "grudziadz", "inowroclaw", "swiecie",
+    "chel m", "chel mno", "naklo nad notecia",
+    "brodnica", "rypin", "golub-dobrzyn",
 ]
 
-# Tematy związane z działalnością Luzik Serwis
+# ==========================================
+# KATALOG SPRZĘTU
+# ==========================================
+
 KEYWORDS = [
+    # Roboty i kosiarki
+    "robot koszac",
     "kosiark",
-    "robot kosząc",
     "automower",
     "husqvarna",
-    "maszyn ogrodnicz",
-    "sprzęt ogrodnicz",
-    "sprzet ogrodnicz",
-    "urządzeni ogrodnicz",
-    "urzadzeni ogrodnicz",
-    "pielęgnacj zieleni",
-    "pielegnacj zieleni",
-    "utrzymanie zieleni",
-    "koszenie",
-    "wykaszanie",
+    "kosiarka samojezdna",
+
+    # Sprzęt ogrodniczy i leśny
     "pilark",
+    "pilarka lancuchowa",
     "wykaszark",
     "podkaszark",
-    "traktor ogrodnicz",
-    "rider ogrodow",
-    "zagęszczark",
-    "zageszczark",
-    "przecinark",
-    "wiertnic",
-    "maszyn budowl",
-    "serwis maszyn",
-    "naprawa sprzętu",
-    "naprawa sprzetu",
-    "części zamienne",
-    "czesci zamienne",
+    "kos spalinow",
+    "kos akumulatorow",
     "dmuchaw",
-    "nożyc do żywopłotu",
-    "nozyc do zywoplotu",
-    "odśnieżark",
+    "odkurzacz do lisci",
     "odsniezark",
-    "glebogryzark",
+    "rider",
+    "traktor ogrodnicz",
+    "ciagnik ogrodnicz",
     "wertykulator",
     "aerator",
-    "kosiark robotyczn",
+    "glebogryzark",
+    "nozyc do zywoplotu",
+    "rozdrabniacz galezi",
+
+    # Sprzęt budowlany
+    "zageszczark",
+    "ubijak stopow",
+    "przecinark",
+    "przecinarka do betonu",
+    "przecinarka do asfaltu",
+    "wiertnic",
+    "wiertnica rdzeniowa",
+    "mlot wyburzeniow",
+    "mlot spalinow",
+    "szlifierk",
+    "bruzdownic",
+
+    # Agregaty i zasilanie
+    "agregat pradotworcz",
+    "agregat pradotwor",
+    "generator pradotworcz",
+    "agregat inwertorow",
+    "agregat spawalnicz",
+
+    # Pozostałe urządzenia
+    "myjk cisnieniow",
+    "sprezark",
+    "pompa spalinow",
+    "pompa do wody",
+    "maszyn ogrodnicz",
+    "sprzet ogrodnicz",
+    "urzadzeni ogrodnicz",
+    "maszyn budowl",
+    "sprzet budowl",
+    "maszyn komunaln",
+    "sprzet komunaln",
+
+    # Serwis i naprawy
+    "serwis maszyn",
+    "serwis kosiarek",
+    "serwis robotow koszacych",
+    "naprawa kosiarek",
+    "naprawa maszyn",
+    "naprawa sprzetu",
+    "przeglad techniczny maszyn",
+    "konserwacja maszyn",
+    "czesci zamienne do maszyn",
+    "czesci zamienne do kosiarek",
+]
+
+# Wykluczamy przetargi na wynajem.
+RENTAL_WORDS = [
+    "wynajem",
+    "wypozyczenie",
+    "dzierzawa",
+    "najem sprzetu",
+    "najem maszyn",
+]
+
+# ==========================================
+# ZAMAWIAJĄCY PRIORYTETOWI
+# ==========================================
+
+PRIORITY_BUYERS = [
+    "pkp",
+    "polskie linie kolejowe",
+    "pkp intercity",
+    "orlen",
+    "energa",
+    "pge",
+    "enea",
+    "port gdansk",
+    "port gdynia",
+    "wodociagi",
+    "zaklad gospodarki komunalnej",
+    "gospodarka komunalna",
+    "zarzad drog",
+    "lotnisko",
 ]
 
 # ==========================================
 # POMOCNICZE
 # ==========================================
 
+def normalize(value):
+    value = str(value or "").lower()
+    value = unicodedata.normalize("NFKD", value)
+
+    return "".join(
+        char for char in value
+        if not unicodedata.combining(char)
+    )
+
+
 def decode_html(value):
-    """Odkodowuje wielokrotnie zakodowany HTML."""
     if not value:
         return ""
 
@@ -120,22 +175,30 @@ def decode_html(value):
 
     for _ in range(4):
         decoded = html.unescape(value)
+
         if decoded == value:
             break
+
         value = decoded
 
-    value = re.sub(r"<script.*?</script>", " ", value,
-                   flags=re.IGNORECASE | re.DOTALL)
-    value = re.sub(r"<style.*?</style>", " ", value,
-                   flags=re.IGNORECASE | re.DOTALL)
+    value = re.sub(
+        r"<script.*?</script>",
+        " ",
+        value,
+        flags=re.I | re.S
+    )
+
+    value = re.sub(
+        r"<style.*?</style>",
+        " ",
+        value,
+        flags=re.I | re.S
+    )
+
     value = re.sub(r"<[^>]+>", " ", value)
     value = re.sub(r"\s+", " ", value)
 
     return value.strip()
-
-
-def normalize(value):
-    return str(value or "").lower()
 
 
 def get_text(notice):
@@ -153,27 +216,110 @@ def get_text(notice):
 def find_keywords(text):
     return [
         keyword for keyword in KEYWORDS
-        if keyword in text
+        if normalize(keyword) in text
     ]
 
 
-def check_region(notice, text):
-    """
-    Sprawdza województwo zamawiającego oraz
-    miejscowości i nazwy regionów w treści ogłoszenia.
-    """
-
-    province = str(
+def check_region(notice):
+    province = normalize(
         notice.get("organizationProvince", "")
     ).upper()
+
+    province_names = normalize(
+        notice.get("organizationProvince", "")
+    )
 
     if province in TARGET_PROVINCES:
         return True, "województwo zamawiającego"
 
-    if any(word in text for word in REGION_WORDS):
-        return True, "region znaleziony w treści ogłoszenia"
+    if "pomorskie" in province_names:
+        return True, "pomorskie"
+
+    if "kujawsko-pomorskie" in province_names:
+        return True, "kujawsko-pomorskie"
+
+    city = normalize(notice.get("organizationCity", ""))
+
+    if city and any(city == target for target in TARGET_CITIES):
+        return True, "miejscowość zamawiającego"
 
     return False, ""
+
+
+def is_rental(notice):
+    title = normalize(notice.get("orderObject", ""))
+
+    return any(
+        word in title for word in RENTAL_WORDS
+    )
+
+
+def find_priority_buyer(notice):
+    organization = normalize(
+        notice.get("organizationName", "")
+    )
+
+    for buyer in PRIORITY_BUYERS:
+        if buyer in organization:
+            return buyer.upper()
+
+    return None
+
+
+def get_score(notice, keywords, priority):
+    score = 50
+
+    if keywords:
+        score += min(len(keywords) * 5, 25)
+
+    title = normalize(notice.get("orderObject", ""))
+
+    if any(
+        word in title
+        for word in ["robot koszac", "automower", "kosiark"]
+    ):
+        score += 15
+
+    if priority:
+        score += 10
+
+    return min(score, 100)
+
+
+# ==========================================
+# LINK DO OGŁOSZENIA
+# ==========================================
+
+def find_notice_url(notice):
+    possible_fields = [
+        "noticeUrl",
+        "url",
+        "noticeLink",
+        "htmlBodyUrl",
+        "detailsUrl",
+        "tenderUrl",
+    ]
+
+    for field in possible_fields:
+        value = notice.get(field)
+
+        if isinstance(value, str) and value.startswith("https://"):
+            if "ezamowienia.gov.pl" in value:
+                return value
+
+    body = str(notice.get("htmlBody", ""))
+
+    links = re.findall(
+        r'''href=["'](https?://[^"']+)["']''',
+        body,
+        flags=re.I
+    )
+
+    for link in links:
+        if "ezamowienia.gov.pl" in link:
+            return html.unescape(link)
+
+    return None
 
 
 # ==========================================
@@ -201,6 +347,9 @@ def download_notices():
     response = requests.get(
         API_URL,
         params=params,
+        headers={
+            "User-Agent": "LuzikPrzetargiAI/2.0"
+        },
         timeout=60
     )
 
@@ -220,23 +369,57 @@ def download_notices():
 
 
 # ==========================================
+# HISTORIA WYSŁANYCH OGŁOSZEŃ
+# ==========================================
+
+def load_sent():
+    if not STATE_FILE.exists():
+        return {}
+
+    try:
+        with STATE_FILE.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+
+        cutoff = (
+            datetime.now(timezone.utc) -
+            timedelta(days=STATE_DAYS)
+        ).timestamp()
+
+        return {
+            key: value
+            for key, value in data.items()
+            if isinstance(value, (int, float))
+            and value >= cutoff
+        }
+
+    except (OSError, ValueError):
+        print("Nie udało się odczytać historii wysyłek.")
+        return {}
+
+
+def save_sent(sent):
+    with STATE_FILE.open("w", encoding="utf-8") as file:
+        json.dump(sent, file, ensure_ascii=False, indent=2)
+
+
+# ==========================================
 # FILTROWANIE
 # ==========================================
 
-def filter_notices(notices):
+def filter_notices(notices, sent):
     matches = []
     seen = set()
 
     for notice in notices:
-        text = get_text(notice)
+        if is_rental(notice):
+            continue
 
-        region_ok, region_reason = check_region(
-            notice, text
-        )
+        region_ok, region_reason = check_region(notice)
 
         if not region_ok:
             continue
 
+        text = get_text(notice)
         keywords = find_keywords(text)
 
         if not keywords:
@@ -245,18 +428,38 @@ def filter_notices(notices):
         notice_id = (
             notice.get("tenderId")
             or notice.get("noticeNumber")
+            or notice.get("bzpNumber")
             or notice.get("objectId")
         )
 
-        if notice_id in seen:
+        if not notice_id:
+            continue
+
+        notice_id = str(notice_id)
+
+        if notice_id in seen or notice_id in sent:
             continue
 
         seen.add(notice_id)
 
+        priority = find_priority_buyer(notice)
+
         notice["_matched_keywords"] = keywords
         notice["_region_reason"] = region_reason
+        notice["_priority_buyer"] = priority
+        notice["_score"] = get_score(
+            notice, keywords, priority
+        )
 
         matches.append(notice)
+
+    matches.sort(
+        key=lambda x: (
+            x["_score"],
+            bool(x["_priority_buyer"])
+        ),
+        reverse=True
+    )
 
     return matches
 
@@ -268,7 +471,7 @@ def filter_notices(notices):
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_ID:
         raise ValueError(
-            "Brakuje sekretów TELEGRAM_BOT_TOKEN lub TELEGRAM_CHAT_ID"
+            "Brakuje sekretów Telegram."
         )
 
     url = (
@@ -280,6 +483,7 @@ def send_telegram(message):
         data={
             "chat_id": CHAT_ID,
             "text": message[:4000],
+            "disable_web_page_preview": True,
         },
         timeout=30
     )
@@ -290,7 +494,7 @@ def send_telegram(message):
 
     if not result.get("ok"):
         raise RuntimeError(
-            "Telegram nie potwierdził wysłania wiadomości"
+            "Telegram nie potwierdził wysłania."
         )
 
 
@@ -301,13 +505,16 @@ def format_notice(notice):
         notice.get("organizationName") or "Brak danych"
     )
 
-    city = notice.get("organizationCity") or "Nie podano"
+    city = (
+        notice.get("organizationCity") or "Nie podano"
+    )
 
-    date = notice.get("publicationDate") or "Nie podano"
+    date = (
+        notice.get("publicationDate") or "Nie podano"
+    )
 
     deadline = (
-        notice.get("submittingOffersDate")
-        or "Nie podano"
+        notice.get("submittingOffersDate") or "Nie podano"
     )
 
     number = (
@@ -320,20 +527,37 @@ def format_notice(notice):
         notice.get("_matched_keywords", [])
     )
 
-    region_reason = notice.get("_region_reason", "")
+    priority = notice.get("_priority_buyer")
 
-    return (
-        "🔔 NOWY PRZETARG – LUZIK SERWIS\n\n"
+    url = find_notice_url(notice)
+
+    message = (
+        "🤖 LUZIK PRZETARGI AI\n\n"
         f"📌 {title}\n\n"
         f"🏢 Zamawiający: {organization}\n"
         f"📍 Miasto: {city}\n"
-        f"📅 Publikacja: {date[:10]}\n"
-        f"⏰ Termin składania ofert: {deadline}\n"
-        f"🔢 Numer: {number}\n\n"
+        f"📅 Publikacja: {str(date)[:10]}\n"
+        f"⏰ Termin ofert: {deadline}\n"
+        f"🔢 Numer: {number}\n"
         f"🎯 Dopasowanie: {keywords}\n"
-        f"🗺️ Region: {region_reason}\n\n"
-        "Sprawdź ogłoszenie w BZP po numerze."
+        f"⭐ Ocena: {notice['_score']}/100\n"
+        f"🗺️ Region: {notice['_region_reason']}\n"
     )
+
+    if priority:
+        message += (
+            f"🏆 Zamawiający priorytetowy: {priority}\n"
+        )
+
+    if url:
+        message += f"\n🔗 Ogłoszenie: {url}"
+    else:
+        message += (
+            "\n🔎 Nie znaleziono bezpośredniego linku. "
+            "Wyszukaj w BZP po numerze ogłoszenia."
+        )
+
+    return message
 
 
 # ==========================================
@@ -341,39 +565,59 @@ def format_notice(notice):
 # ==========================================
 
 def main():
-    print("===== LUZIK PRZETARGI AI =====")
+    print("===== LUZIK PRZETARGI AI 2.0 =====")
 
     notices = download_notices()
 
     print(f"Pobrano ogłoszeń: {len(notices)}")
 
-    matches = filter_notices(notices)
+    sent = load_sent()
 
-    print(f"Dopasowane ogłoszenia: {len(matches)}")
+    matches = filter_notices(notices, sent)
+
+    print(f"Nowe dopasowania: {len(matches)}")
 
     if not matches:
         print("Brak nowych dopasowań.")
+
         send_telegram(
-            "LUZIK PRZETARGI AI\n\n"
+            "🤖 LUZIK PRZETARGI AI\n\n"
             "Sprawdzanie zakończone.\n"
-            "Nie znaleziono dopasowanych ogłoszeń."
+            "Nie znaleziono nowych dopasowanych ogłoszeń."
         )
+
         return
 
-    sent = 0
+    sent_count = 0
 
     for notice in matches[:MAX_TELEGRAM_MESSAGES]:
         message = format_notice(notice)
 
-        send_telegram(message)
+        try:
+            send_telegram(message)
 
-        sent += 1
+            notice_id = str(
+                notice.get("tenderId")
+                or notice.get("noticeNumber")
+                or notice.get("bzpNumber")
+            )
 
-        print(
-            f"Wysłano: {notice.get('noticeNumber', 'brak numeru')}"
-        )
+            sent[notice_id] = datetime.now(
+                timezone.utc
+            ).timestamp()
 
-    print(f"Wysłano wiadomości: {sent}")
+            save_sent(sent)
+
+            sent_count += 1
+
+            print(
+                f"Wysłano: {notice.get('noticeNumber')}"
+            )
+
+        except Exception as error:
+            print(f"Błąd wysyłki: {error}")
+
+    print(f"Wysłano wiadomości: {sent_count}")
 
 
 if __name__ == "__main__":
