@@ -3,12 +3,28 @@ name: Luzik Przetargi AI
 on:
   workflow_dispatch:
 
+  # Zima: 08:00, 11:00, 13:00 i 15:00 czasu polskiego (UTC+1).
+  # Latem godziny uruchomien przesuna sie o 1 godzine pozniej.
+  schedule:
+    - cron: "0 7,10,12,14 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: luzik-przetargi-ai
+  cancel-in-progress: false
+
 jobs:
   monitor:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
       - name: Pobierz kod
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Uruchom Python
         uses: actions/setup-python@v5
@@ -18,8 +34,26 @@ jobs:
       - name: Instalacja biblioteki
         run: pip install requests
 
+      - name: Przygotuj historie wyslanych ogloszen
+        run: |
+          if [ ! -f sent_notices.json ]; then
+            printf '{}\n' > sent_notices.json
+          fi
+
       - name: Uruchom robota
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python monitor.py
+
+      - name: Zapisz historie wyslanych ogloszen
+        run: |
+          git config user.name "Luzik Przetargi AI"
+          git config user.email "luzik-przetargi-ai@users.noreply.github.com"
+          git add sent_notices.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Aktualizacja historii wyslanych ogloszen"
+            git push
+          else
+            echo "Brak nowych wpisow do zapisania."
+          fi
