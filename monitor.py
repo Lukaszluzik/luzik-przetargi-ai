@@ -3,6 +3,8 @@ import re
 import html
 import time
 import math
+import json
+import hashlib
 import requests
 
 from urllib.parse import quote
@@ -11,9 +13,9 @@ from zoneinfo import ZoneInfo
 
 
 # ============================================================
-# LUZIK PRZETARGI AI 2.14
-# Bezposrednie linki do ogloszen BZP w Telegramie
-# Promien: 100 km od Pruszcza Gdanskiego
+# LUZIK PRZETARGI AI 2.15
+# Automatyczne monitorowanie, pamiec wyslanych ogloszen
+# Promien: 150 km od Pruszcza Gdanskiego
 # ============================================================
 
 API_URL = "https://ezamowienia.gov.pl/mo-board/api/v1/notice"
@@ -28,13 +30,13 @@ TELEGRAM_LIMIT = 3500
 
 CENTER_LAT = 54.2625
 CENTER_LON = 18.6362
-RADIUS_KM = 100
+RADIUS_KM = 150
 
 TIMEZONE = ZoneInfo("Europe/Warsaw")
 
-USER_AGENT = "LuzikPrzetargiAI/2.14"
+USER_AGENT = "LuzikPrzetargiAI/2.15"
 GEOCODER_USER_AGENT = (
-    "LuzikPrzetargiAI/2.14 "
+    "LuzikPrzetargiAI/2.15 "
     "(public procurement monitoring)"
 )
 
@@ -54,6 +56,9 @@ PAGE_SIZE = (
 )
 
 CONTEXT_DISTANCE = 220
+
+# Plik jest zapisywany w repozytorium przez GitHub Actions.
+SENT_NOTICES_FILE = "sent_notices.json"
 
 
 # ============================================================
@@ -273,6 +278,47 @@ UNRELATED_REFERENCE = re.compile(
     r"nie dotyczy przedmiotu|przykladowo|dla przykladu|"
     r"wykaz sprzetu|posiadanie przez wykonawce)\b"
 )
+
+# Odrzucamy ogloszenia, ktorych przedmiotem jest zakup/dostawa paliw.
+# Nie odrzucamy maszyn z silnikiem spalinowym/benzynowym.
+FUEL_PRODUCT = re.compile(
+    r"\b(?:"
+    r"paliw\w*|"
+    r"benzyn(?:a|y|e|ie|ą|ami|ę)|"
+    r"olej napedow\w*|"
+    r"olej opalow\w*|"
+    r"lpg|gaz plynny|"
+    r"tankowan\w*|"
+    r"kart\w* paliwow\w*"
+    r")\b"
+)
+
+FUEL_TITLE = FUEL_PRODUCT
+
+FUEL_PURCHASE_CONTEXT = re.compile(
+    r"\b(?:dostaw\w*|zakup\w*|nabyci\w*|sprzedaz\w*|"
+    r"przedmiotem zamowienia|obejmuje|realizacja dostaw)\b"
+)
+
+
+def is_fuel_notice(title, body=""):
+    normalized_title = flatten_text(title)
+    normalized_body = flatten_text(body)
+
+    # Wzmianka o paliwie w tytule oznacza, ze jest ono przedmiotem postepowania.
+    if FUEL_TITLE.search(normalized_title):
+        return True
+
+    # W tresci wymagamy bliskiego sasiedztwa slowa zakup/dostawa i paliwa.
+    for fuel_match in FUEL_PRODUCT.finditer(normalized_body):
+        start = max(0, fuel_match.start() - CONTEXT_DISTANCE)
+        end = min(len(normalized_body), fuel_match.end() + CONTEXT_DISTANCE)
+        window = normalized_body[start:end]
+        if FUEL_PURCHASE_CONTEXT.search(window):
+            return True
+
+    return False
+
 
 IRRELEVANT_TITLE = re.compile(
     r"\b(?:"
@@ -497,6 +543,9 @@ def score_notice(notice):
 
     title_matches = find_category_matches(title)
     body_matches = find_contextual_body_matches(body)
+
+    if is_fuel_notice(title, body):
+        return 0, [], "wykluczono: dostawa lub zakup paliw"
 
     if is_rental_notice(title, body):
         return 0, [], "wykluczono: wynajem"
@@ -1092,44 +1141,88 @@ def build_message(notice, score, categories):
     )
 
 
-def send_report_messages(header, selected):
-    messages = []
-    current = header
+def get_notice_id(notice):
+    """Zwraca stabilny identyfikator ogloszenia do blokowania powtorek."""
+    for field in ("noticeNumber", "bzpNumber", "tenderId"):
+        value = str(notice.get(field) or "").strip()
+        if value:
+            return value
 
-    continuation_header = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.14 "
-        "– ciag dalszy</b>\n\n"
-    )
+    # Awaryjny identyfikator, gdy API nie poda numeru.
+    fallback = "|".join((
+        str(notice.get("orderObject") or ""),
+        str(notice.get("organizationName") or ""),
+        str(notice.get("publicationDate") or ""),
+        str(notice.get("organizationCity") or ""),
+    ))
+    return "sha256:" + hashlib.sha256(fallback.encode("utf-8")).hexdigest()
 
-    for score, notice, categories in selected:
-        block = (
-            build_message(
-                notice,
-                score,
-                categories,
-            )
-            + "\n"
+
+def load_sent_notices():
+    """Wczytuje historie wyslanych ogloszen z pliku JSON."""
+    if not os.path.exists(SENT_NOTICES_FILE):
+        return {}
+
+    try:
+        with open(SENT_NOTICES_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+
+        if isinstance(data, dict):
+            return data
+        if isinstance(data, list):
+            return {str(item): "historyczny wpis" for item in data}
+
+        print("UWAGA: nieznany format historii wyslanych ogloszen.")
+        return {}
+
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Nie mozna odczytac {SENT_NOTICES_FILE}: {exc}"
         )
 
-        if len(current) + len(block) > TELEGRAM_LIMIT:
-            if current.strip():
-                messages.append(current)
 
-            current = continuation_header
+def save_sent_notice(notice_id, history):
+    """Zapisuje pojedynczy numer dopiero po udanym wyslaniu go na Telegram."""
+    history[notice_id] = datetime.now(TIMEZONE).isoformat(timespec="seconds")
+    temporary_file = SENT_NOTICES_FILE + ".tmp"
 
-        if len(block) > TELEGRAM_LIMIT - len(continuation_header):
-            block = (
-                block[:TELEGRAM_LIMIT - len(continuation_header) - 40]
-                + "\n[Opis skrocony]\n"
+    with open(temporary_file, "w", encoding="utf-8") as file:
+        json.dump(history, file, ensure_ascii=False, indent=2, sort_keys=True)
+        file.write("\n")
+
+    os.replace(temporary_file, SENT_NOTICES_FILE)
+
+
+def send_report_messages(header, selected, sent_history):
+    """Wysyla raport i kazde ogloszenie osobno, zapisujac je po sukcesie."""
+    if not selected:
+        send_telegram(header)
+        return 0
+
+    sent_count = 0
+
+    for index, (score, notice, categories) in enumerate(selected):
+        block = build_message(notice, score, categories)
+
+        if index == 0:
+            message = header + block
+        else:
+            message = (
+                "🤖 <b>LUZIK PRZETARGI AI 2.15 – kolejne nowe ogloszenie</b>\n\n"
+                + block
             )
 
-        current += block
+        if len(message) > TELEGRAM_LIMIT:
+            message = message[:TELEGRAM_LIMIT - 40] + "\n[Opis skrocony]\n"
 
-    if current.strip():
-        messages.append(current)
-
-    for message in messages:
+        # Najpierw Telegram. Dopiero po sukcesie zapisujemy ID do historii.
         send_telegram(message)
+        notice_id = get_notice_id(notice)
+        save_sent_notice(notice_id, sent_history)
+        sent_count += 1
+        print(f"Zapisano wyslane ogloszenie: {notice_id}")
+
+    return sent_count
 
 
 # ============================================================
@@ -1183,7 +1276,7 @@ def run_filter_tests():
         (
             "Dostawa paliw",
             "Dostawa kosiarek spalinowych dla jednostki.",
-            True,
+            False,
         ),
 
         (
@@ -1218,12 +1311,12 @@ def run_filter_tests():
         ),
 
         ("Zakup czesci do pilarek lancuchowych", "", True),
-        ("Dostawa paliwa i kosiarek spalinowych", "", True),
+        ("Dostawa paliwa i kosiarek spalinowych", "", False),
 
         (
             "Dostawa paliwa",
             "Przedmiot zamowienia obejmuje dostawe kosiarek spalinowych.",
-            True,
+            False,
         ),
 
         (
@@ -1255,7 +1348,7 @@ def run_filter_tests():
 
     failures = []
 
-    print("\n===== TESTY FILTRA 2.14 =====")
+    print("\n===== TESTY FILTRA 2.15 =====")
 
     for title, body, expected in tests:
         notice = {
@@ -1304,7 +1397,7 @@ def run_filter_tests():
     distance_tests = (
         ((54.2625, 18.6362), True),
         ((54.3520, 18.6466), True),
-        ((53.0138, 18.5984), False),
+        ((52.4064, 16.9252), False),
     )
 
     print("\n===== TESTY GEOGRAFICZNE =====")
@@ -1400,7 +1493,7 @@ def run_filter_tests():
 def print_diagnostics(regional):
     print(
         "\n===== DIAGNOSTYKA OGLOSZEN "
-        "Z PROMIENIA 100 KM ====="
+        "Z PROMIENIA 150 KM ====="
     )
 
     for index, notice in enumerate(regional, 1):
@@ -1497,7 +1590,7 @@ def print_diagnostics(regional):
 def main():
     run_filter_tests()
 
-    print("\n===== LUZIK PRZETARGI AI 2.14 =====")
+    print("\n===== LUZIK PRZETARGI AI 2.15 =====")
 
     print(
         f"Centrum: Pruszcz Gdanski | "
@@ -1547,33 +1640,41 @@ def main():
 
     matched = []
     rejected_rentals = 0
+    rejected_fuels = 0
 
     for notice in regional:
         score, categories, reason = score_notice(notice)
 
         if reason.startswith("wykluczono: wynajem"):
             rejected_rentals += 1
+        elif reason.startswith("wykluczono: dostawa lub zakup paliw"):
+            rejected_fuels += 1
 
         if score > 0:
-            matched.append(
-                (score, notice, categories)
-            )
+            matched.append((score, notice, categories))
 
     matched.sort(
         key=lambda item: (
             item[0],
-            str(
-                item[1].get("publicationDate", "")
-            ),
+            str(item[1].get("publicationDate", "")),
         ),
         reverse=True,
     )
 
-    selected = matched[:MAX_RESULTS]
+    sent_history = load_sent_notices()
+    new_matches = [
+        item for item in matched
+        if get_notice_id(item[1]) not in sent_history
+    ]
+    repeated_count = len(matched) - len(new_matches)
+    selected = new_matches[:MAX_RESULTS]
 
-    print(f"\nDopasowane: {len(matched)}")
+    print(f"\nDopasowane lacznie: {len(matched)}")
+    print(f"Nowe ogloszenia: {len(new_matches)}")
+    print(f"Powtorki pominiete: {repeated_count}")
     print(f"Wyswietlane: {len(selected)}")
     print(f"Wykluczone wynajmy: {rejected_rentals}")
+    print(f"Wykluczone ogloszenia paliwowe: {rejected_fuels}")
 
     warnings = []
 
@@ -1596,16 +1697,19 @@ def main():
         )
 
     header = (
-        "🤖 <b>LUZIK PRZETARGI AI 2.14</b>\n"
+        "🤖 <b>LUZIK PRZETARGI AI 2.15</b>\n"
         f"🕒 Raport: "
         f"{datetime.now(TIMEZONE).strftime('%Y-%m-%d %H:%M')}\n"
         f"📍 Obszar: promien {RADIUS_KM} km "
         f"od Pruszcza Gdanskiego\n\n"
         f"📊 Pobrane ogloszenia: {len(notices)}\n"
         f"📍 Zamawiajacy w obszarze: {len(regional)}\n"
-        f"🎯 Dopasowane: {len(matched)}\n"
+        f"🎯 Dopasowane lacznie: {len(matched)}\n"
+        f"🆕 Nowe ogloszenia: {len(new_matches)}\n"
+        f"🔁 Powtorki pominiete: {repeated_count}\n"
         f"📨 Wyswietlane: {len(selected)}\n"
         f"🚫 Wykluczone wynajmy: {rejected_rentals}\n"
+        f"⛽ Wykluczone ogloszenia paliwowe: {rejected_fuels}\n"
     )
 
     if warnings:
@@ -1621,16 +1725,13 @@ def main():
     header += "\n"
 
     if not selected:
-        header += (
-            "Brak ogloszen spelniajacych kryteria.\n"
-        )
+        if matched and repeated_count:
+            header += "Brak nowych ogloszen. Wszystkie pasujace byly juz wyslane.\n"
+        else:
+            header += "Brak ogloszen spelniajacych kryteria.\n"
 
     if BOT_TOKEN and CHAT_ID:
-        if selected:
-            send_report_messages(header, selected)
-        else:
-            send_telegram(header)
-
+        send_report_messages(header, selected, sent_history)
         print("Raport wyslany do Telegrama.")
 
     else:
